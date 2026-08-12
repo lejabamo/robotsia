@@ -13,7 +13,7 @@ async function procesarRevisionCorreo(job) {
   log.info('Revisando correos nuevos...');
 
   const correos = await leerCorreos({
-    query: 'is:unread subject:(certificado OR "SIA Observa" OR certificación)',
+    query: 'UNSEEN',
     maxResults: 10
   });
 

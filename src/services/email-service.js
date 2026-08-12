@@ -225,6 +225,7 @@ async function leerCorreosGmail({ query = 'UNSEEN', maxResults = 10 }) {
       host: 'imap.gmail.com',
       port: 993,
       tls: true,
+      tlsOptions: { rejectUnauthorized: false },
       authTimeout: 3000
     }
   };
@@ -290,6 +291,7 @@ async function marcarComoLeido(messageId) {
       host: 'imap.gmail.com',
       port: 993,
       tls: true,
+      tlsOptions: { rejectUnauthorized: false },
       authTimeout: 3000
     }
   };
