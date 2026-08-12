@@ -35,6 +35,8 @@
     "pdfkit": "^0.19.1",
     "pizzip": "^3.1.7",
     "playwright": "^1.48.0",
+    "playwright-extra": "^4.3.6",
+    "puppeteer-extra-plugin-stealth": "^2.11.2",
     "socket.io": "^4.8.0",
     "uuid": "^10.0.0",
     "winston": "^3.14.2",
