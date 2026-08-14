@@ -377,8 +377,10 @@ async function descargarDocumentosSecop(codigoContrato, outputDir, options = {})
     }
 
     return {
-      exito: documentosDescargados > 0 && documentosFallidos === 0,
+      exito: documentosDescargados >= 4 || (documentosDescargados > 0 && documentosFallidos === 0),
       resultados: resultadosDescarga,
+      descargasExitosas: documentosDescargados,
+      totalDocumentos: documentosEncontrados,
       encontrados: documentosEncontrados,
       descargados: documentosDescargados,
       fallidos: documentosFallidos

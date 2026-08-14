@@ -16,7 +16,7 @@ async function procesarDescargaSecop(job) {
   if (resultado.exito) {
     await transicionar(solicitudId, 'descarga_completada');
   } else {
-    throw new Error(`Descarga incompleta: ${resultado.descargasExitosas}/4 documentos`);
+    throw new Error(`Descarga incompleta: ${resultado.descargasExitosas}/${resultado.totalDocumentos || 4} documentos`);
   }
 
   return resultado;
