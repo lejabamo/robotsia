@@ -11,3 +11,15 @@ screenshots/*
 !screenshots/.gitkeep
 credentials/*
 !credentials/.gitkeep
+
+# Exclusiones de imagen de producción
+coverage/
+TestSIA/
+fixtures/
+docs/
+deploy/
+scripts/
+*.md
+*.ps1
+src/v1/tests/
+src/v2/tests/

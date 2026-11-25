@@ -44,6 +44,14 @@ extract.ps1
 ~$*.xlsx
 *.tmp
 
+# Cobertura y pruebas
+coverage/
+baseline-test-results.json
+TestSIA/
+fixtures/
+patch*.js
+scratch_*.js
+
 # IDE y OS
 .vscode/
 .idea/
