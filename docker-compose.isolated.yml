@@ -1,0 +1,197 @@
+# ==============================================================================
+# RobotSIA v2.0-mvp — Configuración Docker Aislada (CLEAN-03)
+# ==============================================================================
+# Entorno completamente independiente para certificación local:
+# - Proyecto Compose dedicado: robotsia-release-isolated
+# - Sin colisiones de contenedores, redes, puertos ni volúmenes
+# - Sin credenciales institucionales ni acceso a internet desde workers
+# - Correo limitado exclusivamente a Mailpit local (sin polling institucional)
+# ==============================================================================
+
+name: robotsia-release-isolated
+
+services:
+  # ==========================================
+  # App Aislada — Dashboard + API REST + WS
+  # ==========================================
+  sia-app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: robotsia-release-app:v2.0-mvp
+    container_name: robotsia-iso-app
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:3100:4000"
+    environment:
+      - NODE_ENV=test
+      - PORT=4000
+      - APP_SECRET=iso-app-secret-synthetic-only
+      - JWT_SECRET=iso-jwt-secret-synthetic-only
+      - JWT_EXPIRES_IN=8h
+      - REDIS_HOST=redis
+      - REDIS_PORT=6379
+      - REDIS_PASSWORD=IsoRedisTest2026!
+      - DB_PATH=/storage/auditoria_isolated.db
+      - STORAGE_PATH=/storage
+      - EXCEL_PATH=/storage/certificados_isolated.xlsx
+      - SIMULATION_MODE=true
+      - BLOCK_EXTERNAL_INTEGRATIONS=true
+      - DISABLE_EMAIL_POLLING=true
+      - SMTP_HOST=mailpit
+      - SMTP_PORT=1025
+      - SMTP_USER=
+      - SMTP_PASS=
+      - IMAP_USER=
+      - IMAP_PASS=
+      - GMAIL_USER=pruebas-aisladas@sia.local
+      - CORREO_FIRMA=firma-pruebas@sia.local
+      - CORREO_SUPERVISOR=supervisor-pruebas@sia.local
+      - SECOP_URL=http://127.0.0.1:0/blocked
+      - SECOP_USER=
+      - SECOP_PASSWORD=
+      - SIA_URL=http://127.0.0.1:0/blocked
+      - SIA_USER=
+      - SIA_PASSWORD=
+      - OPENAI_API_KEY=your_openai_key_isolated
+      - FUNCIONARIO_NOMBRE=Funcionario de Prueba Aislada
+    extra_hosts:
+      - "community.secop.gov.co:127.0.0.1"
+      - "www.siaobserva.auditoria.gov.co:127.0.0.1"
+      - "imap.gmail.com:127.0.0.1"
+      - "smtp.gmail.com:127.0.0.1"
+      - "api.openai.com:127.0.0.1"
+    volumes:
+      - iso_app_storage:/storage
+      - ./templates:/app/templates:ro
+    depends_on:
+      redis:
+        condition: service_healthy
+      mailpit:
+        condition: service_started
+    networks:
+      - iso-frontend
+      - iso-backend
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:4000/api/health"]
+      interval: 15s
+      timeout: 5s
+      start_period: 10s
+      retries: 3
+
+  # ==========================================
+  # Workers Aislados — Sin salida a Internet
+  # ==========================================
+  sia-workers:
+    build:
+      context: .
+      dockerfile: Dockerfile.workers
+    image: robotsia-release-workers:v2.0-mvp
+    container_name: robotsia-iso-workers
+    restart: unless-stopped
+    environment:
+      - NODE_ENV=test
+      - REDIS_HOST=redis
+      - REDIS_PORT=6379
+      - REDIS_PASSWORD=IsoRedisTest2026!
+      - DB_PATH=/storage/auditoria_isolated.db
+      - STORAGE_PATH=/storage
+      - EXCEL_PATH=/storage/certificados_isolated.xlsx
+      - SIMULATION_MODE=true
+      - BLOCK_EXTERNAL_INTEGRATIONS=true
+      - DISABLE_EMAIL_POLLING=true
+      - SMTP_HOST=mailpit
+      - SMTP_PORT=1025
+      - SMTP_USER=
+      - SMTP_PASS=
+      - IMAP_USER=
+      - IMAP_PASS=
+      - GMAIL_USER=pruebas-aisladas@sia.local
+      - CORREO_FIRMA=firma-pruebas@sia.local
+      - CORREO_SUPERVISOR=supervisor-pruebas@sia.local
+      - SECOP_URL=http://127.0.0.1:0/blocked
+      - SECOP_USER=
+      - SECOP_PASSWORD=
+      - SIA_URL=http://127.0.0.1:0/blocked
+      - SIA_USER=
+      - SIA_PASSWORD=
+      - OPENAI_API_KEY=your_openai_key_isolated
+      - FUNCIONARIO_NOMBRE=Funcionario de Prueba Aislada
+    extra_hosts:
+      - "community.secop.gov.co:127.0.0.1"
+      - "www.siaobserva.auditoria.gov.co:127.0.0.1"
+      - "imap.gmail.com:127.0.0.1"
+      - "smtp.gmail.com:127.0.0.1"
+      - "api.openai.com:127.0.0.1"
+    volumes:
+      - iso_app_storage:/storage
+      - ./templates:/app/templates:ro
+      - iso_worker_downloads:/app/downloads
+      - iso_worker_screenshots:/app/screenshots
+    depends_on:
+      redis:
+        condition: service_healthy
+      mailpit:
+        condition: service_started
+    networks:
+      - iso-backend
+    deploy:
+      resources:
+        limits:
+          memory: 2G
+          cpus: '1.5'
+
+  # ==========================================
+  # Redis Aislado — Solo Red Interna
+  # ==========================================
+  redis:
+    image: redis:7-alpine
+    container_name: robotsia-iso-redis
+    restart: unless-stopped
+    command: >
+      redis-server
+      --appendonly yes
+      --requirepass IsoRedisTest2026!
+      --maxmemory 256mb
+      --maxmemory-policy allkeys-lru
+    volumes:
+      - iso_redis_data:/data
+    networks:
+      - iso-backend
+    healthcheck:
+      test: ["CMD", "redis-cli", "-a", "IsoRedisTest2026!", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # ==========================================
+  # Mailpit Aislado — Captura SMTP Local
+  # ==========================================
+  mailpit:
+    image: axllent/mailpit:latest
+    container_name: robotsia-iso-mailpit
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8125:8025"
+    environment:
+      - MP_MAX_MESSAGES=100
+    networks:
+      - iso-frontend
+      - iso-backend
+
+volumes:
+  iso_redis_data:
+    driver: local
+  iso_app_storage:
+    driver: local
+  iso_worker_downloads:
+    driver: local
+  iso_worker_screenshots:
+    driver: local
+
+networks:
+  iso-frontend:
+    driver: bridge
+  iso-backend:
+    driver: bridge
+    internal: true

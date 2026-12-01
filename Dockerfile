@@ -7,9 +7,9 @@ RUN apt-get update && apt-get install -y \
 
 WORKDIR /app
 
-# Copiar dependencias e instalar
-COPY package.json ./
-RUN npm install --production
+# Copiar dependencias e instalar de forma determinista solo producción
+COPY package.json package-lock.json ./
+RUN npm ci --omit=dev
 
 # Copiar código fuente
 COPY src/ ./src/

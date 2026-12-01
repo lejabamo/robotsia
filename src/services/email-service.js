@@ -45,6 +45,10 @@ function getTransporter() {
   const smtpUser = process.env.SMTP_USER || process.env.IMAP_USER || '';
   const smtpPass = process.env.SMTP_PASS || process.env.IMAP_PASS || '';
 
+  if (process.env.BLOCK_EXTERNAL_INTEGRATIONS === 'true' && smtpHost !== 'mailpit' && smtpHost !== 'localhost') {
+    throw new Error(`Envío SMTP externo bloqueado en modo aislado (host: ${smtpHost})`);
+  }
+
   if (smtpHost === 'mailpit' || smtpHost === 'localhost') {
     // Modo de pruebas — sin autenticación, sin TLS
     log.info(`📧 Correo configurado en modo PRUEBAS → ${smtpHost}:${smtpPort}`);
@@ -166,6 +170,11 @@ async function leerCorreos({ query = 'is:unread', maxResults = 10 } = {}) {
 
   const smtpHost = process.env.SMTP_HOST || 'mailpit';
 
+  if (process.env.BLOCK_EXTERNAL_INTEGRATIONS === 'true' && smtpHost !== 'mailpit' && smtpHost !== 'localhost') {
+    log.warn(`[ISOLATED] Lectura de correo externo bloqueada en modo aislado (host: ${smtpHost})`);
+    return [];
+  }
+
   if (smtpHost === 'mailpit' || smtpHost === 'localhost') {
     return leerCorreosMailpit(maxResults);
   }
@@ -215,6 +224,11 @@ async function leerCorreosMailpit(maxResults = 10) {
  * Requiere GOOGLE_SERVICE_ACCOUNT_KEY o credenciales OAuth2 en .env
  */
 async function leerCorreosGmail({ query = 'UNSEEN', maxResults = 10 }) {
+  if (process.env.BLOCK_EXTERNAL_INTEGRATIONS === 'true' || process.env.SIMULATION_MODE === 'true') {
+    log.warn('[ISOLATED] Lectura IMAP institucional bloqueada en entorno aislado');
+    return [];
+  }
+
   const imap = require('imap-simple');
   const simpleParser = require('mailparser').simpleParser;
 
@@ -280,6 +294,10 @@ async function leerCorreosGmail({ query = 'UNSEEN', maxResults = 10 }) {
  * Marca un correo como leído (solo aplica en Gmail API).
  */
 async function marcarComoLeido(messageId) {
+  if (process.env.BLOCK_EXTERNAL_INTEGRATIONS === 'true' || process.env.SIMULATION_MODE === 'true') {
+    return;
+  }
+
   const smtpHost = process.env.SMTP_HOST || 'mailpit';
   if (smtpHost === 'mailpit') return; // Mailpit no requiere marcar
 

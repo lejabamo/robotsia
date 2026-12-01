@@ -108,8 +108,12 @@ async function startAllWorkers() {
   log.info(`✅ ${workers.length} workers activos`);
   log.info('=== Workers listos. Esperando jobs... ===');
 
-  // Programar revisión periódica de correos (cada 5 min)
-  setupEmailPolling();
+  // Programar revisión periódica de correos (cada 5 min) salvo deshabilitación explícita
+  if (process.env.DISABLE_EMAIL_POLLING === 'true') {
+    log.info('📧 Revisión automática de correos deshabilitada por configuración (DISABLE_EMAIL_POLLING=true)');
+  } else {
+    setupEmailPolling();
+  }
 }
 
 /**

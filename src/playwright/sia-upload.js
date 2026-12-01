@@ -60,6 +60,11 @@ const DOCUMENTOS_SIA = [
  * @returns {Promise<Object>} Resultado de la carga
  */
 async function cargarDocumentosSIA(codigoContrato, archivos, options = {}) {
+  if (process.env.BLOCK_EXTERNAL_INTEGRATIONS === 'true' || process.env.SIMULATION_MODE === 'true') {
+    log.warn(`[ISOLATED] Conexión externa a SIA Observa bloqueada para contrato ${codigoContrato}`);
+    throw new Error('Integración externa SIA Observa bloqueada en entorno aislado');
+  }
+
   const { headless = true, timeout = 60000 } = options;
 
   fs.mkdirSync(SCREENSHOTS_DIR, { recursive: true });

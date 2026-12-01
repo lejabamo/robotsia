@@ -39,6 +39,11 @@ const SCREENSHOTS_DIR = path.join(__dirname, '../../screenshots');
  * @returns {Promise<Object>} Rutas de los archivos descargados
  */
 async function descargarDocumentosSecop(codigoContrato, outputDir, options = {}) {
+  if (process.env.BLOCK_EXTERNAL_INTEGRATIONS === 'true' || process.env.SIMULATION_MODE === 'true') {
+    log.warn(`[ISOLATED] Conexión externa a SECOP II bloqueada para contrato ${codigoContrato}`);
+    throw new Error('Integración externa SECOP II bloqueada en entorno aislado');
+  }
+
   const { headless = true, timeout = 60000 } = options;
 
   // Crear directorios si no existen

@@ -12,8 +12,8 @@ RUN apt-get update && apt-get install -y \
 
 WORKDIR /app
 
-COPY package.json ./
-RUN npm install --production
+COPY package.json package-lock.json ./
+RUN npm ci --omit=dev
 
 # Instalar Playwright Chromium y sus dependencias (libXfixes, etc)
 RUN npx playwright install --with-deps chromium
