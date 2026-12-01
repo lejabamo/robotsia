@@ -95,7 +95,7 @@ services:
       --appendonly yes
       --requirepass ${REDIS_PASSWORD:-SiaRedis2026!}
       --maxmemory 512mb
-      --maxmemory-policy allkeys-lru
+      --maxmemory-policy noeviction
     volumes:
       - redis_data:/data
     networks:

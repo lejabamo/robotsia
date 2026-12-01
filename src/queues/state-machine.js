@@ -73,7 +73,7 @@ const ESTADOS = {
     progreso: 65,
     campoFecha: 'fecha_carga_sia',
     descripcion: 'Documentos cargados. Esperando verificación',
-    transiciones: ['carga_verificada', 'rechazado_carga'],
+    transiciones: ['carga_verificada', 'rechazado'],
     requiereSupervision: true,
     puntoControl: 'verificacion_carga'
   },
@@ -109,7 +109,7 @@ const ESTADOS = {
     progreso: 90,
     campoFecha: 'fecha_certificado',
     descripcion: 'Certificado generado. Esperando revisión del supervisor',
-    transiciones: ['certificado_aprobado', 'rechazado_certificado'],
+    transiciones: ['certificado_aprobado', 'rechazado'],
     requiereSupervision: true,
     puntoControl: 'revision_certificado'
   },

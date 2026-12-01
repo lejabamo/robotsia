@@ -309,7 +309,7 @@ function renderSolicitudes() {
       <div class="filters">
         <button class="filter-btn active" onclick="filtrarSolicitudes(null, this)">Todas</button>
         <button class="filter-btn" onclick="filtrarSolicitudes('pendiente_aprobacion', this)">⏳ Pendientes</button>
-        <button class="filter-btn" onclick="filtrarSolicitudes('pendiente_revision_certificado', this)">🔍 Por Revisar</button>
+        <button class="filter-btn" onclick="filtrarSolicitudes('certificado_generado', this)">🔍 Por Revisar</button>
         <button class="filter-btn" onclick="filtrarSolicitudes('error', this)">❌ Errores</button>
       </div>
     </div>
@@ -434,7 +434,7 @@ function getBotonesAccion(s) {
   
   if (s.estado === 'pendiente_aprobacion') {
     html += `<button class="btn btn-approve" onclick="abrirSupervision(${s.id}, 'aprobacion_solicitud')">Aprobar</button>`;
-  } else if (s.estado === 'pendiente_verificacion_carga') {
+  } else if (s.estado === 'carga_completada' || s.estado === 'pendiente_verificacion_carga') {
     html += `<button class="btn btn-approve" onclick="abrirSupervision(${s.id}, 'verificacion_carga')">Verificar</button>`;
   } else if (s.estado === 'pendiente_revision_certificado' || s.estado === 'pendiente_firma_abogado' || s.estado === 'certificado_generado') {
     html += `<button class="btn btn-approve" style="background:#10b981;color:#fff;font-weight:800;border:2px solid #059669" onclick="abrirSupervisionAbogado(${s.id})">✍️ Revisar y Firmar</button>`;
@@ -733,15 +733,22 @@ async function cargarColas() {
     if (result.exito) {
       const colasGrid = document.getElementById('colasGrid');
       colasGrid.innerHTML = Object.values(result.data).map(c => {
-        const isOffline = c.total === 0 && c.active === 0;
-        const colorCard = isOffline ? 'border-color:rgba(239,68,68,0.2)' : 'border-color:rgba(16,185,129,0.2)';
+        const isProcessing = c.active > 0;
+        const hasFailures = c.failed > 0 && !isProcessing;
+        const badgeClass = isProcessing ? 'badge-active' : hasFailures ? 'badge-error' : 'badge-done';
+        const badgeLabel = isProcessing ? 'PROCESANDO' : hasFailures ? 'CON FALLOS' : 'EN ESPERA';
+        const colorCard = hasFailures
+          ? 'border-color:rgba(239,68,68,0.3)'
+          : isProcessing
+            ? 'border-color:rgba(59,130,246,0.35)'
+            : 'border-color:rgba(16,185,129,0.2)';
         
         return `
           <div class="stat-card" style="${colorCard}">
-            <div style="display:flex;justify-content:between;align-items:center;margin-bottom:8px">
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
               <span style="font-weight:600;font-size:0.85rem">${c.nombre}</span>
-              <span class="badge ${isOffline ? 'badge-error' : 'badge-done'}" style="margin-left:auto;font-size:0.6rem">
-                ${isOffline ? 'INACTIVO' : 'ACTIVO'}
+              <span class="badge ${badgeClass}" style="margin-left:auto;font-size:0.6rem">
+                ${badgeLabel}
               </span>
             </div>
             <div style="font-size:0.7rem;color:var(--text-3);margin-bottom:1rem">${c.descripcion}</div>

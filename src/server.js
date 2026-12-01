@@ -60,11 +60,6 @@ app.get('/', (req, res) => {
   res.sendFile(path.join(__dirname, 'dashboard', 'dashboard.html'));
 });
 
-// Endpoint de HealthCheck para Docker
-app.get('/api/health', (req, res) => {
-  res.json({ status: 'ok', timestamp: new Date().toISOString() });
-});
-
 // ==========================================
 // API Routes
 // ==========================================
@@ -346,20 +341,24 @@ app.get('/api/estadisticas', auth, (req, res) => {
 // --- Health ---
 app.get('/api/health', async (req, res) => {
   const redisOk = await testRedisConnection();
-  res.json({
-    status: redisOk ? 'healthy' : 'degraded',
+  let dbOk = false;
+  try {
+    getDb().prepare('SELECT 1').get();
+    dbOk = true;
+  } catch (e) {
+    dbOk = false;
+  }
+  const healthy = redisOk && dbOk;
+  res.status(dbOk ? 200 : 503).json({
+    status: healthy ? 'healthy' : 'degraded',
     timestamp: new Date().toISOString(),
-    services: { redis: redisOk, database: true }
+    services: { redis: redisOk, database: dbOk }
   });
 });
 
 // ==========================================
-// Dashboard — Servido como SPA
+// Dashboard — Scripts cliente
 // ==========================================
-app.get('/', (req, res) => {
-  res.sendFile(path.join(__dirname, 'dashboard', 'index.html'));
-});
-
 app.get('/app.js', (req, res) => {
   res.type('application/javascript');
   res.sendFile(path.join(__dirname, 'dashboard', 'app.js'));
