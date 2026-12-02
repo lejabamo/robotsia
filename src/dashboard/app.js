@@ -382,9 +382,9 @@ function renderTablaSolicitudes(solicitudes, targetElementId) {
         <td>${s.id}</td>
         <td><strong>${s.contrato}</strong></td>
         <td>${s.contratista}</td>
-        <td style="width: 180px">
-          <div style="display:flex;align-items:center;gap:8px">
-            <span style="font-size:0.75rem;font-weight:600;min-width:28px">${progress}%</span>
+        <td style="width: 200px">
+          <div style="display:flex;align-items:center;gap:10px">
+            <span style="font-size:0.92rem;font-weight:700;min-width:38px;color:var(--text-1)">${progress}%</span>
             <div class="progress-bar"><div class="progress-fill" style="width:${progress}%"></div></div>
           </div>
         </td>
@@ -495,46 +495,46 @@ function renderModalDetalle(s) {
     <h3>📋 Solicitud #${s.id} — Contrato ${s.contrato}</h3>
     
     <!-- Timeline -->
-    <div style="font-size:0.75rem;color:var(--text-muted);margin-bottom:0.25rem">LÍNEA DE TIEMPO DEL TRABAJO:</div>
+    <div style="font-size:0.86rem;font-weight:700;color:var(--text-muted);margin-bottom:0.35rem;letter-spacing:0.3px">LÍNEA DE TIEMPO DEL TRABAJO:</div>
     <div class="timeline">${timelineHtml}</div>
 
     <!-- Detalles del Contrato -->
-    <div style="display:grid;grid-template-columns:1fr 1fr;gap:1.5rem;margin-top:1.5rem">
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:1.5rem;margin-top:1.5rem;background:var(--bg-3);border:1px solid var(--border);border-radius:12px;padding:1.25rem">
       <div>
-        <h4 style="font-size:0.85rem;color:var(--text-muted);margin-bottom:8px">INFORMACIÓN GENERAL</h4>
-        <p style="margin-bottom:6px"><strong>Contratista:</strong> ${s.contratista}</p>
-        <p style="margin-bottom:6px"><strong>Correo:</strong> ${s.correo_solicitante || '-'}</p>
-        <p style="margin-bottom:6px"><strong>Pago / Acta:</strong> #${s.numero_pago || '-'}</p>
-        <p style="margin-bottom:6px"><strong>Fecha Solicitud:</strong> ${new Date(s.fecha_solicitud).toLocaleString('es-CO')}</p>
+        <h4 style="font-size:0.9rem;font-weight:700;color:var(--accent);margin-bottom:10px;letter-spacing:0.3px">INFORMACIÓN GENERAL</h4>
+        <p style="margin-bottom:8px;font-size:0.96rem"><strong>Contratista:</strong> ${s.contratista}</p>
+        <p style="margin-bottom:8px;font-size:0.96rem"><strong>Correo:</strong> ${s.correo_solicitante || '-'}</p>
+        <p style="margin-bottom:8px;font-size:0.96rem"><strong>Pago / Acta:</strong> #${s.numero_pago || '-'}</p>
+        <p style="margin-bottom:8px;font-size:0.96rem"><strong>Fecha Solicitud:</strong> ${new Date(s.fecha_solicitud).toLocaleString('es-CO')}</p>
       </div>
       <div>
-        <h4 style="font-size:0.85rem;color:var(--text-muted);margin-bottom:8px">DATOS EXTRAÍDOS POR IA</h4>
+        <h4 style="font-size:0.9rem;font-weight:700;color:var(--accent);margin-bottom:10px;letter-spacing:0.3px">DATOS EXTRAÍDOS POR IA</h4>
         ${s.datos_contrato ? `
-          <p style="margin-bottom:6px"><strong>Tipo Contrato:</strong> ${s.tipo_persona === 'natural' ? 'Persona Natural' : 'Persona Jurídica'}</p>
-          <p style="margin-bottom:6px"><strong>Código Proceso:</strong> ${s.datos_contrato.codigoProceso || '-'}</p>
-          <p style="margin-bottom:6px"><strong>Identificación:</strong> ${s.datos_contrato.cedula || s.datos_contrato.nit || '-'}</p>
-          <p style="margin-bottom:6px"><strong>Expedición:</strong> ${s.datos_contrato.expedicion || '-'}</p>
-        ` : '<p style="color:var(--text-muted);font-style:italic">Esperando procesamiento de IA...</p>'}
+          <p style="margin-bottom:8px;font-size:0.96rem"><strong>Tipo Contrato:</strong> ${s.tipo_persona === 'natural' ? 'Persona Natural' : 'Persona Jurídica'}</p>
+          <p style="margin-bottom:8px;font-size:0.96rem"><strong>Código Proceso:</strong> ${s.datos_contrato.codigoProceso || '-'}</p>
+          <p style="margin-bottom:8px;font-size:0.96rem"><strong>Identificación:</strong> ${s.datos_contrato.cedula || s.datos_contrato.nit || '-'}</p>
+          <p style="margin-bottom:8px;font-size:0.96rem"><strong>Expedición:</strong> ${s.datos_contrato.expedicion || '-'}</p>
+        ` : '<p style="color:var(--text-muted);font-style:italic;font-size:0.95rem">Esperando procesamiento de IA...</p>'}
       </div>
     </div>
 
     <!-- Registro de Fallas/Errores -->
     ${s.errores ? `
-      <div style="background:var(--danger-dim);border:1px solid rgba(239,68,68,0.2);padding:10px;border-radius:8px;margin-top:1.5rem">
-        <h4 style="color:var(--danger);font-size:0.8rem;margin-bottom:4px">⚠️ ERRORES REPORTADOS</h4>
-        <pre style="font-size:0.75rem;white-space:pre-wrap;color:var(--text-1)">${s.errores}</pre>
+      <div style="background:var(--danger-dim);border:1px solid #fecaca;padding:14px;border-radius:10px;margin-top:1.25rem">
+        <h4 style="color:var(--danger);font-size:0.92rem;font-weight:700;margin-bottom:6px">⚠️ ERRORES REPORTADOS</h4>
+        <pre style="font-size:0.88rem;white-space:pre-wrap;color:var(--danger);font-family:inherit;line-height:1.45">${s.errores}</pre>
       </div>
     ` : ''}
 
     <!-- Historial de Auditoría -->
     <div style="margin-top:1.5rem">
-      <h4 style="font-size:0.85rem;color:var(--text-muted);margin-bottom:8px">HISTORIAL DE LOGS (TRAZABILIDAD)</h4>
-      <div style="max-height:120px;overflow-y:auto;background:var(--bg-3);border:1px solid var(--border);border-radius:8px;padding:8px">
+      <h4 style="font-size:0.92rem;font-weight:700;color:var(--text-muted);margin-bottom:10px">HISTORIAL DE LOGS (TRAZABILIDAD)</h4>
+      <div style="max-height:180px;overflow-y:auto;background:var(--bg-3);border:1px solid var(--border);border-radius:10px;padding:12px">
         ${s.historial.map(h => {
-          const colorNivel = h.nivel === 'error' ? 'var(--danger)' : h.nivel === 'success' ? 'var(--success)' : 'var(--text-muted)';
-          return `<div style="font-size:0.7rem;margin-bottom:4px;color:var(--text-2)">
-            <span style="color:${colorNivel}">[${h.nivel.toUpperCase()}]</span> 
-            <span style="color:var(--text-3)">${new Date(h.timestamp).toLocaleTimeString()}</span> - 
+          const colorNivel = h.nivel === 'error' ? 'var(--danger)' : h.nivel === 'success' ? 'var(--success)' : 'var(--accent)';
+          return `<div style="font-size:0.88rem;margin-bottom:8px;color:var(--text-1);line-height:1.45">
+            <span style="color:${colorNivel};font-weight:700">[${h.nivel.toUpperCase()}]</span> 
+            <span style="color:var(--text-3)">${new Date(h.timestamp).toLocaleTimeString()}</span> — 
             <strong>${h.workflow}</strong>: ${h.detalle}
           </div>`;
         }).join('')}
@@ -624,8 +624,8 @@ async function abrirSupervisionAbogado(id) {
       <p style="font-size:0.95rem;color:var(--text-1);margin-top:4px">Solicitud #${id} — Contrato <strong>${s.contrato || '-'}</strong> (${s.contratista || '-'})</p>
     </div>
 
-    <!-- Banner de Guía para Adulto Mayor -->
-    <div style="background:rgba(16,185,129,0.12);border:1px solid #10b981;padding:12px;border-radius:8px;margin-bottom:1rem;font-size:0.95rem;color:#a7f3d0">
+    <!-- Banner de Guía para Supervisores -->
+    <div style="background:var(--success-dim);border:1.5px solid #6ee7b7;padding:14px;border-radius:10px;margin-bottom:1.25rem;font-size:0.98rem;color:#065f46">
       📍 <strong>PASO A PASO:</strong> 1. Verifique que todas las casillas de abajo tengan visto bueno verde. 2. Escriba su nombre de Abogado/Supervisor. 3. Haga clic en el botón verde grande para <strong>Aprobar y Firmar</strong>.
     </div>
 
@@ -745,26 +745,26 @@ async function cargarColas() {
         
         return `
           <div class="stat-card" style="${colorCard}">
-            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
-              <span style="font-weight:600;font-size:0.85rem">${c.nombre}</span>
-              <span class="badge ${badgeClass}" style="margin-left:auto;font-size:0.6rem">
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;gap:8px">
+              <span style="font-weight:700;font-size:1.02rem;color:var(--text-0)">${c.nombre}</span>
+              <span class="badge ${badgeClass}" style="margin-left:auto;font-size:0.78rem;padding:4px 10px">
                 ${badgeLabel}
               </span>
             </div>
-            <div style="font-size:0.7rem;color:var(--text-3);margin-bottom:1rem">${c.descripcion}</div>
+            <div style="font-size:0.9rem;color:var(--text-3);margin-bottom:1.1rem">${c.descripcion}</div>
             
-            <div style="display:grid;grid-template-columns:repeat(3, 1fr);gap:8px;text-align:center">
-              <div style="background:var(--bg-3);padding:4px;border-radius:4px">
-                <div style="font-size:0.6rem;color:var(--text-3)">Activos</div>
-                <div style="font-weight:700;font-size:1rem;color:var(--accent)">${c.active}</div>
+            <div style="display:grid;grid-template-columns:repeat(3, 1fr);gap:10px;text-align:center">
+              <div style="background:var(--bg-3);border:1px solid var(--border);padding:10px 6px;border-radius:10px">
+                <div style="font-size:0.78rem;font-weight:600;color:var(--text-3)">Activos</div>
+                <div style="font-weight:800;font-size:1.35rem;color:var(--accent)">${c.active}</div>
               </div>
-              <div style="background:var(--bg-3);padding:4px;border-radius:4px">
-                <div style="font-size:0.6rem;color:var(--text-3)">Espera</div>
-                <div style="font-weight:700;font-size:1rem;color:var(--warning)">${c.waiting}</div>
+              <div style="background:var(--bg-3);border:1px solid var(--border);padding:10px 6px;border-radius:10px">
+                <div style="font-size:0.78rem;font-weight:600;color:var(--text-3)">Espera</div>
+                <div style="font-weight:800;font-size:1.35rem;color:var(--warning)">${c.waiting}</div>
               </div>
-              <div style="background:var(--bg-3);padding:4px;border-radius:4px">
-                <div style="font-size:0.6rem;color:var(--text-3)">Fallidos</div>
-                <div style="font-weight:700;font-size:1rem;color:var(--danger)">${c.failed}</div>
+              <div style="background:var(--bg-3);border:1px solid var(--border);padding:10px 6px;border-radius:10px">
+                <div style="font-size:0.78rem;font-weight:600;color:var(--text-3)">Fallidos</div>
+                <div style="font-weight:800;font-size:1.35rem;color:var(--danger)">${c.failed}</div>
               </div>
             </div>
           </div>
@@ -824,11 +824,11 @@ async function cargarAuditoria() {
         const badgeClass = a.nivel === 'error' ? 'badge-error' : a.nivel === 'success' ? 'badge-done' : a.nivel === 'warn' ? 'badge-pending' : 'badge-active';
         return `
           <tr>
-            <td style="font-size:0.75rem;color:var(--text-3)">${new Date(a.timestamp).toLocaleString('es-CO')}</td>
-            <td><span class="badge ${badgeClass}" style="font-size:0.6rem">${a.nivel.toUpperCase()}</span></td>
-            <td><strong>${a.workflow}</strong></td>
-            <td><code>${a.evento}</code></td>
-            <td style="color:var(--text-1)">${a.detalle}</td>
+            <td style="font-size:0.92rem;color:var(--text-3);white-space:nowrap">${new Date(a.timestamp).toLocaleString('es-CO')}</td>
+            <td><span class="badge ${badgeClass}" style="font-size:0.8rem">${a.nivel.toUpperCase()}</span></td>
+            <td><strong style="color:var(--text-0)">${a.workflow}</strong></td>
+            <td><code style="background:var(--bg-3);padding:3px 8px;border-radius:6px;border:1px solid var(--border);font-size:0.88rem">${a.evento}</code></td>
+            <td style="color:var(--text-1);font-size:0.95rem">${a.detalle}</td>
           </tr>
         `;
       }).join('');
