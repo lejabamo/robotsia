@@ -3,47 +3,74 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>SIA Observa — Panel de Supervisión</title>
-  <meta name="description" content="Panel de supervisión del agente automatizado de certificados SIA Observa — Gobernación del Cauca">
-  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><rect width='100' height='100' rx='22' fill='%231d4ed8'/><text x='50' y='67' font-size='54' text-anchor='middle' fill='white'>🏛️</text></svg>">
+  <title>SIA Observa — Secretaría de Educación y Cultura · Gobernación del Cauca</title>
+  <meta name="description" content="Sistema de automatización de certificados SIA Observa — Secretaría de Educación y Cultura, Gobernación del Cauca">
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><rect width='100' height='100' rx='22' fill='%233366CC'/><rect y='82' width='100' height='18' rx='4' fill='%23EA6B0A'/><text x='50' y='63' font-size='48' text-anchor='middle' fill='white'>🏛️</text></svg>">
   <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Work+Sans:wght@400;500;600;700;800&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
   <script src="/socket.io/socket.io.js"></script>
   <style>
+    /* =========================================================================
+       PATRÓN VISUAL INSTITUCIONAL — Secretaría de Educación y Cultura del Cauca
+       Referencia: cauca.gov.co/sedcauca (Estándar GOV.CO + Gobernación del Cauca)
+       ========================================================================= */
     :root {
-      --bg-0: #f3f6fb;
+      /* Colores de Marca Institucional */
+      --gov-blue: #3366cc;
+      --gov-blue-dark: #254ea3;
+      --gov-blue-soft: #eef3fc;
+      --gov-blue-border: #c5d7f5;
+
+      --cauca-orange: #ea6b0a;
+      --cauca-orange-dark: #c95804;
+      --cauca-orange-soft: #fff4ec;
+      --cauca-orange-border: #fad3b4;
+
+      --cauca-purple: #5b2d90;
+
+      /* Superficies Claras Institucionales */
+      --bg-0: #f4f5f7;
       --bg-1: #ffffff;
       --bg-2: #ffffff;
-      --bg-3: #f8fafc;
-      --bg-4: #e2e8f0;
-      --bg-hover: #f1f5f9;
-      --accent: #1d4ed8;
-      --accent-hover: #1e40af;
-      --accent-dim: #eff6ff;
-      --accent-glow: rgba(29, 78, 216, 0.16);
-      --accent-2: #6d28d9;
-      --success: #047857;
-      --success-solid: #059669;
-      --success-dim: #ecfdf5;
-      --warning: #b45309;
-      --warning-dim: #fffbeb;
+      --bg-3: #f8f9fb;
+      --bg-4: #e5e7eb;
+      --bg-hover: #f3f4f6;
+
+      /* Tokens Semánticos */
+      --accent: var(--gov-blue);
+      --accent-hover: var(--gov-blue-dark);
+      --accent-dim: var(--gov-blue-soft);
+      --accent-glow: rgba(51, 102, 204, 0.16);
+      --accent-2: var(--cauca-purple);
+
+      --success: #15803d;
+      --success-solid: #16a34a;
+      --success-dim: #ecfdf3;
+      --warning: #c2410c;
+      --warning-dim: #fff7ed;
       --danger: #b91c1c;
       --danger-solid: #dc2626;
       --danger-dim: #fef2f2;
-      --text-0: #0f172a;
-      --text-1: #1e293b;
-      --text-2: #334155;
-      --text-3: #475569;
-      --text-muted: #475569;
-      --border: #e2e8f0;
-      --border-2: #cbd5e1;
-      --radius: 14px;
-      --radius-sm: 10px;
-      --radius-lg: 18px;
-      --shadow-sm: 0 1px 3px rgba(15, 23, 42, 0.06), 0 1px 2px rgba(15, 23, 42, 0.04);
-      --shadow: 0 8px 24px rgba(15, 23, 42, 0.08);
-      --shadow-lg: 0 20px 50px rgba(15, 23, 42, 0.16);
+
+      /* Tipografía de Alto Contraste */
+      --text-0: #111827;
+      --text-1: #1f2937;
+      --text-2: #374151;
+      --text-3: #4b5563;
+      --text-muted: #4b5563;
+
+      /* Bordes, Radios y Sombras */
+      --border: #e5e7eb;
+      --border-2: #d1d5db;
+      --radius: 12px;
+      --radius-sm: 8px;
+      --radius-lg: 16px;
+      --shadow-sm: 0 1px 3px rgba(17, 24, 39, 0.06);
+      --shadow: 0 6px 20px rgba(17, 24, 39, 0.08);
+      --shadow-lg: 0 18px 44px rgba(17, 24, 39, 0.14);
       --transition: all 0.2s cubic-bezier(0.4, 0, 0.2, 1);
+
+      --gov-bar-height: 36px;
     }
 
     * { margin: 0; padding: 0; box-sizing: border-box; }
@@ -51,7 +78,7 @@
     html { font-size: 16px; }
 
     body {
-      font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+      font-family: 'Work Sans', 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
       background: var(--bg-0);
       color: var(--text-1);
       min-height: 100vh;
@@ -60,47 +87,96 @@
       -webkit-font-smoothing: antialiased;
     }
 
-    /* ====== LAYOUT ====== */
-    .app { display: flex; min-height: 100vh; width: 100%; }
+    /* ====== FRANJA SUPERIOR INSTITUCIONAL GOV.CO ====== */
+    .gov-bar {
+      position: fixed;
+      top: 0;
+      left: 0;
+      right: 0;
+      height: var(--gov-bar-height);
+      background: var(--gov-blue);
+      color: #ffffff;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 1.75rem;
+      z-index: 100;
+      font-size: 0.88rem;
+      font-weight: 600;
+    }
 
-    /* Sidebar */
+    .gov-bar-logo {
+      font-size: 1.05rem;
+      font-weight: 800;
+      letter-spacing: -0.3px;
+      color: #ffffff;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+    }
+
+    .gov-bar-entity {
+      font-size: 0.84rem;
+      font-weight: 500;
+      color: rgba(255, 255, 255, 0.92);
+    }
+
+    /* ====== LAYOUT ====== */
+    .app {
+      display: flex;
+      min-height: 100vh;
+      width: 100%;
+      padding-top: var(--gov-bar-height);
+    }
+
+    /* Sidebar Institucional Blanca */
     .sidebar {
-      width: 280px;
+      width: 290px;
       background: var(--bg-1);
       border-right: 1px solid var(--border);
       display: flex;
       flex-direction: column;
       position: fixed;
-      top: 0;
+      top: var(--gov-bar-height);
       left: 0;
       bottom: 0;
       z-index: 50;
-      box-shadow: 2px 0 12px rgba(15, 23, 42, 0.03);
+      box-shadow: 2px 0 10px rgba(17, 24, 39, 0.03);
     }
 
     .sidebar-brand {
-      padding: 1.5rem 1.5rem 1.35rem;
-      background: linear-gradient(135deg, #1e3a8a 0%, #1d4ed8 100%);
-      color: #ffffff;
+      height: 96px;
+      padding: 0 1.5rem;
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+      background: #ffffff;
+      border-bottom: 3px solid var(--cauca-orange);
+    }
+
+    .sidebar-brand .brand-kicker {
+      font-size: 0.72rem;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.5px;
+      color: var(--cauca-orange);
+      margin-bottom: 2px;
     }
 
     .sidebar-brand h1 {
-      font-size: 1.25rem;
+      font-size: 1.08rem;
       font-weight: 800;
-      color: #ffffff;
+      color: var(--text-0);
       letter-spacing: -0.3px;
-      margin-bottom: 4px;
-      display: flex;
-      align-items: center;
-      gap: 8px;
+      line-height: 1.2;
+      margin-bottom: 2px;
     }
 
     .sidebar-brand small {
       display: block;
-      font-size: 0.78rem;
-      color: #dbeafe;
+      font-size: 0.8rem;
+      color: var(--text-3);
       font-weight: 500;
-      letter-spacing: 0.4px;
     }
 
     .sidebar-nav {
@@ -131,10 +207,10 @@
     }
 
     .nav-item.active {
-      background: var(--accent-dim);
-      color: var(--accent);
-      border-color: #bfdbfe;
-      box-shadow: inset 3px 0 0 var(--accent);
+      background: var(--cauca-orange-soft);
+      color: var(--cauca-orange-dark);
+      border-color: var(--cauca-orange-border);
+      box-shadow: inset 4px 0 0 var(--cauca-orange);
     }
 
     .nav-item .icon {
@@ -145,7 +221,7 @@
 
     .nav-badge {
       margin-left: auto;
-      background: var(--danger-solid);
+      background: var(--cauca-orange);
       color: #ffffff;
       font-size: 0.78rem;
       font-weight: 700;
@@ -174,7 +250,7 @@
       width: 42px;
       height: 42px;
       border-radius: 50%;
-      background: linear-gradient(135deg, #1d4ed8, #2563eb);
+      background: var(--gov-blue);
       display: flex;
       align-items: center;
       justify-content: center;
@@ -185,8 +261,8 @@
     }
 
     .user-info { flex: 1; min-width: 0; }
-    .user-info .name { font-size: 0.95rem; font-weight: 700; color: var(--text-0); }
-    .user-info .role { font-size: 0.8rem; color: var(--text-3); font-weight: 500; }
+    .user-info .name { font-size: 0.96rem; font-weight: 700; color: var(--text-0); }
+    .user-info .role { font-size: 0.82rem; color: var(--text-3); font-weight: 500; }
 
     .btn-logout {
       width: 100%;
@@ -195,7 +271,7 @@
       border: 1px solid var(--border-2);
       background: #ffffff;
       color: var(--text-2);
-      font-size: 0.88rem;
+      font-size: 0.9rem;
       font-weight: 600;
       cursor: pointer;
       transition: var(--transition);
@@ -211,24 +287,24 @@
     /* Main Content */
     .main {
       flex: 1;
-      margin-left: 280px;
+      margin-left: 290px;
       min-width: 0;
       display: flex;
       flex-direction: column;
     }
 
     .topbar {
-      padding: 1.15rem 2.25rem;
+      height: 96px;
+      padding: 0 2.25rem;
       display: flex;
       align-items: center;
       justify-content: space-between;
       gap: 1rem;
-      border-bottom: 1px solid var(--border);
+      border-bottom: 3px solid var(--cauca-orange);
       background: #ffffff;
       position: sticky;
-      top: 0;
+      top: var(--gov-bar-height);
       z-index: 40;
-      box-shadow: 0 1px 4px rgba(15, 23, 42, 0.04);
     }
 
     .topbar h2 {
@@ -270,18 +346,21 @@
       left: 0;
       right: 0;
       height: 4px;
-      background: var(--accent);
+      background: var(--gov-blue);
       opacity: 0.18;
       transition: var(--transition);
     }
 
     .stat-card:hover {
-      border-color: var(--border-2);
+      border-color: var(--cauca-orange-border);
       transform: translateY(-2px);
       box-shadow: var(--shadow);
     }
 
-    .stat-card:hover::before { opacity: 1; }
+    .stat-card:hover::before {
+      background: var(--cauca-orange);
+      opacity: 1;
+    }
 
     .stat-label {
       font-size: 0.86rem;
@@ -299,11 +378,11 @@
       line-height: 1.05;
     }
 
-    .stat-value.blue { color: var(--accent); }
+    .stat-value.blue { color: var(--gov-blue); }
     .stat-value.green { color: var(--success); }
-    .stat-value.yellow { color: var(--warning); }
+    .stat-value.yellow { color: var(--cauca-orange); }
     .stat-value.red { color: var(--danger); }
-    .stat-value.purple { color: var(--accent-2); }
+    .stat-value.purple { color: var(--cauca-purple); }
 
     /* ====== SECTION & TABLE ====== */
     .section { margin-bottom: 2rem; }
@@ -342,15 +421,16 @@
     }
 
     .filter-btn:hover {
-      background: var(--bg-hover);
-      color: var(--text-0);
+      background: var(--cauca-orange-soft);
+      color: var(--cauca-orange-dark);
+      border-color: var(--cauca-orange-border);
     }
 
     .filter-btn.active {
-      background: var(--accent);
+      background: var(--cauca-orange);
       color: #ffffff;
-      border-color: var(--accent);
-      box-shadow: 0 2px 8px var(--accent-glow);
+      border-color: var(--cauca-orange);
+      box-shadow: 0 2px 8px rgba(234, 107, 10, 0.22);
     }
 
     .table-wrap {
@@ -386,7 +466,7 @@
 
     tbody tr:last-child td { border-bottom: none; }
     tr { transition: var(--transition); }
-    tbody tr:hover td { background: #f8fbff; }
+    tbody tr:hover td { background: #fafbfd; }
 
     .empty-state {
       text-align: center;
@@ -409,9 +489,9 @@
       white-space: nowrap;
     }
 
-    .badge-pending { background: var(--warning-dim); color: var(--warning); border: 1px solid #fde68a; }
-    .badge-active { background: var(--accent-dim); color: var(--accent); border: 1px solid #bfdbfe; }
-    .badge-done { background: var(--success-dim); color: var(--success); border: 1px solid #a7f3d0; }
+    .badge-pending { background: var(--cauca-orange-soft); color: var(--cauca-orange-dark); border: 1px solid var(--cauca-orange-border); }
+    .badge-active { background: var(--gov-blue-soft); color: var(--gov-blue-dark); border: 1px solid var(--gov-blue-border); }
+    .badge-done { background: var(--success-dim); color: var(--success); border: 1px solid #bbf7d0; }
     .badge-error { background: var(--danger-dim); color: var(--danger); border: 1px solid #fecaca; }
 
     /* ====== PROGRESS BAR ====== */
@@ -426,7 +506,7 @@
     .progress-fill {
       height: 100%;
       border-radius: 999px;
-      background: linear-gradient(90deg, #1d4ed8, #3b82f6);
+      background: linear-gradient(90deg, var(--gov-blue), var(--cauca-orange));
       transition: width 0.5s ease;
     }
 
@@ -449,13 +529,13 @@
     }
 
     .btn-approve { background: var(--success-solid); color: #ffffff; }
-    .btn-approve:hover { background: var(--success); box-shadow: 0 4px 14px rgba(5, 150, 105, 0.25); }
+    .btn-approve:hover { background: var(--success); box-shadow: 0 4px 12px rgba(21, 128, 61, 0.25); }
     .btn-reject { background: var(--danger-solid); color: #ffffff; }
-    .btn-reject:hover { background: var(--danger); box-shadow: 0 4px 14px rgba(220, 38, 38, 0.25); }
+    .btn-reject:hover { background: var(--danger); box-shadow: 0 4px 12px rgba(185, 28, 28, 0.25); }
     .btn-outline { background: #ffffff; color: var(--text-1); border: 1px solid var(--border-2); }
-    .btn-outline:hover { background: var(--bg-hover); border-color: #94a3b8; }
-    .btn-primary { background: var(--accent); color: #ffffff; }
-    .btn-primary:hover { background: var(--accent-hover); box-shadow: 0 4px 14px var(--accent-glow); }
+    .btn-outline:hover { background: var(--cauca-orange-soft); border-color: var(--cauca-orange-border); color: var(--cauca-orange-dark); }
+    .btn-primary { background: var(--gov-blue); color: #ffffff; }
+    .btn-primary:hover { background: var(--gov-blue-dark); box-shadow: 0 4px 14px var(--accent-glow); }
 
     .actions { display: flex; gap: 8px; flex-wrap: wrap; }
 
@@ -464,7 +544,7 @@
       display: none;
       position: fixed;
       inset: 0;
-      background: rgba(15, 23, 42, 0.52);
+      background: rgba(17, 24, 39, 0.52);
       backdrop-filter: blur(4px);
       z-index: 200;
       justify-content: center;
@@ -477,6 +557,7 @@
     .modal {
       background: #ffffff;
       border: 1px solid var(--border);
+      border-top: 4px solid var(--cauca-orange);
       border-radius: var(--radius-lg);
       padding: 2.25rem;
       width: 100%;
@@ -526,7 +607,7 @@
 
     .form-control:focus {
       outline: none;
-      border-color: var(--accent);
+      border-color: var(--gov-blue);
       box-shadow: 0 0 0 4px var(--accent-glow);
     }
 
@@ -577,7 +658,7 @@
       width: 38px;
       height: 38px;
       border-radius: 50%;
-      background: #f1f5f9;
+      background: #f3f4f6;
       display: flex;
       align-items: center;
       justify-content: center;
@@ -595,12 +676,12 @@
     .timeline-step.done::after { background: var(--success-solid); }
 
     .timeline-step.current .timeline-dot {
-      background: var(--accent-dim);
-      border-color: var(--accent);
-      box-shadow: 0 0 0 4px var(--accent-glow);
+      background: var(--cauca-orange-soft);
+      border-color: var(--cauca-orange);
+      box-shadow: 0 0 0 4px rgba(234, 107, 10, 0.18);
     }
 
-    .timeline-step.current::after { background: linear-gradient(90deg, var(--accent), var(--bg-4)); }
+    .timeline-step.current::after { background: linear-gradient(90deg, var(--cauca-orange), var(--bg-4)); }
 
     .timeline-label {
       font-size: 0.78rem;
@@ -612,47 +693,58 @@
       line-height: 1.25;
     }
 
-    .timeline-step.current .timeline-label { color: var(--accent); font-weight: 700; }
+    .timeline-step.current .timeline-label { color: var(--cauca-orange-dark); font-weight: 700; }
 
-    /* ====== LOGIN ====== */
+    /* ====== LOGIN INSTITUCIONAL ====== */
     .login-page {
       min-height: 100vh;
       width: 100%;
       display: flex;
       align-items: center;
       justify-content: center;
-      padding: 2rem;
-      background: linear-gradient(145deg, #e8f0fe 0%, #f4f7fb 50%, #e0ecff 100%);
+      padding: calc(var(--gov-bar-height) + 2rem) 2rem 2rem;
+      background: #f4f5f7;
     }
 
     .login-card {
       background: #ffffff;
-      border: 1px solid #dbe4f0;
-      border-radius: 20px;
+      border: 1px solid var(--border);
+      border-top: 5px solid var(--cauca-orange);
+      border-radius: 18px;
       padding: 2.75rem 2.5rem;
       width: 100%;
-      max-width: 460px;
-      box-shadow: 0 20px 50px rgba(30, 58, 138, 0.12);
+      max-width: 470px;
+      box-shadow: var(--shadow-lg);
     }
 
     .login-badge {
-      width: 64px;
-      height: 64px;
-      border-radius: 16px;
-      background: linear-gradient(135deg, #1e3a8a, #2563eb);
+      width: 62px;
+      height: 62px;
+      border-radius: 14px;
+      background: var(--gov-blue);
       color: #ffffff;
       display: flex;
       align-items: center;
       justify-content: center;
-      font-size: 2rem;
-      margin: 0 auto 1.25rem;
-      box-shadow: 0 10px 24px rgba(29, 78, 216, 0.25);
+      font-size: 1.9rem;
+      margin: 0 auto 1.15rem;
+      box-shadow: 0 8px 20px rgba(51, 102, 204, 0.24);
+    }
+
+    .login-card .entity-kicker {
+      text-align: center;
+      font-size: 0.82rem;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.6px;
+      color: var(--cauca-orange);
+      margin-bottom: 6px;
     }
 
     .login-card h2 {
       text-align: center;
-      margin-bottom: 0.4rem;
-      font-size: 1.75rem;
+      margin-bottom: 0.35rem;
+      font-size: 1.65rem;
       font-weight: 800;
       color: var(--text-0);
       letter-spacing: -0.4px;
@@ -678,7 +770,7 @@
       display: none;
     }
 
-    /* ====== TOAST NOTIFICATIONS (Bottom-Right so they never cover Topbar) ====== */
+    /* ====== TOAST NOTIFICATIONS ====== */
     .toast-container {
       position: fixed;
       bottom: 1.5rem;
@@ -693,7 +785,7 @@
       background: #ffffff;
       color: var(--text-0);
       border: 1px solid var(--border-2);
-      border-left: 5px solid var(--accent);
+      border-left: 5px solid var(--gov-blue);
       border-radius: var(--radius-sm);
       padding: 14px 18px;
       font-size: 0.95rem;
@@ -705,7 +797,7 @@
 
     .toast.success { border-left-color: var(--success-solid); }
     .toast.error { border-left-color: var(--danger-solid); }
-    .toast.warning { border-left-color: #d97706; }
+    .toast.warning { border-left-color: var(--cauca-orange); }
 
     @keyframes slideIn {
       from { opacity: 0; transform: translateY(16px); }
@@ -720,16 +812,24 @@
       .stats-grid { grid-template-columns: repeat(2, 1fr); }
       .content { padding: 1.25rem; }
       .topbar { padding: 1rem 1.25rem; }
+      .gov-bar-entity { display: none; }
     }
   </style>
 </head>
 <body>
+  <!-- Franja Superior Institucional GOV.CO -->
+  <header class="gov-bar">
+    <span class="gov-bar-logo">gov.co</span>
+    <span class="gov-bar-entity">Secretaría de Educación y Cultura · Gobernación del Cauca</span>
+  </header>
+
   <!-- Login Page -->
   <div id="loginPage" class="login-page">
     <div class="login-card">
       <div class="login-badge">🏛️</div>
-      <h2>SIA Observa</h2>
-      <p class="subtitle">Agente de Automatización — Gobernación del Cauca</p>
+      <div class="entity-kicker">Gobernación del Cauca</div>
+      <h2>Secretaría de Educación y Cultura</h2>
+      <p class="subtitle">Sistema de Certificación SIA Observa</p>
       <div id="loginError" class="login-error"></div>
       <form onsubmit="event.preventDefault(); login();">
         <div class="form-group">
@@ -752,8 +852,9 @@
     <!-- Sidebar -->
     <aside class="sidebar">
       <div class="sidebar-brand">
-        <h1>🏛️ SIA Observa</h1>
-        <small>Gobernación del Cauca · v2.0</small>
+        <div class="brand-kicker">Gobernación del Cauca</div>
+        <h1>Secretaría de Educación y Cultura</h1>
+        <small>SIA Observa · Agente v2.0</small>
       </div>
       <nav class="sidebar-nav">
         <div class="nav-item active" onclick="navigate('dashboard', this)">
