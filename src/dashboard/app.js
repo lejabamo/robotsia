@@ -41,17 +41,7 @@ function showApp() {
   }
 
   initWebSocket();
-  if (localStorage.getItem('sia_senior_mode') === 'true') {
-    document.body.classList.add('senior-mode');
-  }
   navigate(currentView);
-}
-
-function toggleSeniorMode() {
-  document.body.classList.toggle('senior-mode');
-  const isSenior = document.body.classList.contains('senior-mode');
-  localStorage.setItem('sia_senior_mode', isSenior ? 'true' : 'false');
-  showToast(isSenior ? '👓 Modo Letra Grande Activado' : '👓 Modo Normal Activado', 'info');
 }
 
 async function login() {
