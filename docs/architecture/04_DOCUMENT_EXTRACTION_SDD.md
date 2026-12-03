@@ -88,3 +88,14 @@ interface NormalizedValue {
 - Definir si el texto crudo (`contentReference`) se almacenará en un sistema caché (Redis) o en la base de datos documental, dado que los contratos pueden contener megabytes de texto extraído que sobrecargarían el Event Bus.
 - Determinar el motor definitivo para el Fallback OCR en caso de escaneos.
 - Establecer un límite de tokens o de páginas si el documento supera las 100 páginas.
+
+---
+
+## 9. ADENDA TÉCNICA (`AGENT-01.3` / `AGENT-01.4`)
+
+Con la implementación de `ContractMetadataExtractor`, `SafeLlmDocumentAdapter` y `AnalizarExpedienteDocumentalUseCase`:
+- `status` incorpora formalmente `'NEEDS_OCR'` cuando el documento no posee texto nativo suficiente y no se dispone de OCR exitoso (evitando extraer o inventar campos vacíos).
+- Cada campo extraído extiende `NormalizedValue` (`raw`, `normalized`) con trazabilidad obligatoria: `pagina`, `evidencia`, `regla`, `metodo` (`WHITEBOX_DETERMINISTIC` | `LLM_FALLBACK` | `NONE`), `estadoValidacion` (`VERIFIED` | `NEEDS_REVIEW` | `CONTRADICTION` | `MISSING`), `advertencias` y `contradicciones`.
+- El motor opera estrictamente **White-Box First**: `SafeLlmDocumentAdapter` permanece deshabilitado por defecto, sin herramientas operacionales, y jamás sobrescribe valores deterministas `VERIFIED`.
+- Las puntuaciones heurísticas de clasificación no constituyen probabilidades estadísticas calibradas.
+- La orquestación de expediente, consolidación de fuentes y persistencia unificada SQLite se rigen por [05_EXPEDIENTE_BRAIN_PERSISTENCE_SDD.md](./05_EXPEDIENTE_BRAIN_PERSISTENCE_SDD.md).

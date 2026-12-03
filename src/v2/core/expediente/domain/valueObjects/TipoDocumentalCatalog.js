@@ -31,6 +31,26 @@ const PERTINENCIA_CUENTA_ORIGEN = Object.freeze({
 });
 
 /**
+ * Política formal de identidad contractual respecto al contrato esperado.
+ */
+const IDENTIDAD_CONTRACTUAL = Object.freeze({
+    VERIFIED: 'VERIFIED',
+    UNVERIFIED: 'UNVERIFIED',
+    MISMATCH: 'MISMATCH'
+});
+
+/**
+ * Política diferenciada de cardinalidad documental.
+ */
+const CARDINALIDAD_DOCUMENTAL = Object.freeze({
+    UNICO_CONTRATO: 'UNICO_CONTRATO',
+    RECURRENTE_POR_CUENTA: 'RECURRENTE_POR_CUENTA',
+    MULTIPLE_POR_CUENTA: 'MULTIPLE_POR_CUENTA',
+    SOPORTE_COMPLEMENTARIO_MULTIPLE: 'SOPORTE_COMPLEMENTARIO_MULTIPLE',
+    NO_APLICABLE: 'NO_APLICABLE'
+});
+
+/**
  * Taxonomía de relaciones documentales detectables en el expediente.
  */
 const RELACION_DOCUMENTAL = Object.freeze({
@@ -41,6 +61,15 @@ const RELACION_DOCUMENTAL = Object.freeze({
 });
 
 /**
+ * Relaciones complementarias no conflictivas (AGENT-01.4 — cardinalidad diferenciada).
+ */
+const RELACION_COMPLEMENTARIA = Object.freeze({
+    SOPORTE_COMPLEMENTARIO: 'SOPORTE_COMPLEMENTARIO',
+    PAGO_COMPLEMENTARIO: 'PAGO_COMPLEMENTARIO',
+    COPIA_CORROBORANTE_COMPUESTO: 'COPIA_CORROBORANTE_COMPUESTO'
+});
+
+/**
  * Catálogo cerrado e inmutable de tipos documentales canónicos de RobotSIA.
  */
 const CATALOGO_DEFINICIONES = Object.freeze({
@@ -48,6 +77,7 @@ const CATALOGO_DEFINICIONES = Object.freeze({
         codigo: 'CLAUSULADO_CONTRATO',
         nombre: 'Clausulado / Contrato Electrónico',
         categoria: CATEGORIA_DOCUMENTAL.CONTRACTUAL,
+        cardinalidad: CARDINALIDAD_DOCUMENTAL.UNICO_CONTRATO,
         obligatorioPorDefecto: true,
         requierePertinenciaCuenta: false,
         puedeCompletarSlot: true,
@@ -60,6 +90,7 @@ const CATALOGO_DEFINICIONES = Object.freeze({
         codigo: 'ACTA_INICIO',
         nombre: 'Acta de Inicio',
         categoria: CATEGORIA_DOCUMENTAL.CONTRACTUAL,
+        cardinalidad: CARDINALIDAD_DOCUMENTAL.UNICO_CONTRATO,
         obligatorioPorDefecto: true,
         requierePertinenciaCuenta: false,
         puedeCompletarSlot: true,
@@ -72,6 +103,7 @@ const CATALOGO_DEFINICIONES = Object.freeze({
         codigo: 'INFORME_SUPERVISOR',
         nombre: 'Informe de Recibido a Satisfacción del Supervisor (GC-F05)',
         categoria: CATEGORIA_DOCUMENTAL.EJECUCION_CUENTA,
+        cardinalidad: CARDINALIDAD_DOCUMENTAL.RECURRENTE_POR_CUENTA,
         obligatorioPorDefecto: true,
         requierePertinenciaCuenta: true,
         puedeCompletarSlot: true,
@@ -84,6 +116,7 @@ const CATALOGO_DEFINICIONES = Object.freeze({
         codigo: 'INFORME_CONTRATISTA',
         nombre: 'Informe del Contratista / Cuenta de Cobro (GC-F04)',
         categoria: CATEGORIA_DOCUMENTAL.EJECUCION_CUENTA,
+        cardinalidad: CARDINALIDAD_DOCUMENTAL.RECURRENTE_POR_CUENTA,
         obligatorioPorDefecto: true,
         requierePertinenciaCuenta: true,
         puedeCompletarSlot: true,
@@ -96,6 +129,7 @@ const CATALOGO_DEFINICIONES = Object.freeze({
         codigo: 'COMPROBANTE_EGRESO',
         nombre: 'Comprobante de Egreso / Soporte de Pago',
         categoria: CATEGORIA_DOCUMENTAL.EJECUCION_CUENTA,
+        cardinalidad: CARDINALIDAD_DOCUMENTAL.MULTIPLE_POR_CUENTA,
         obligatorioPorDefecto: true,
         requierePertinenciaCuenta: true,
         puedeCompletarSlot: true,
@@ -108,6 +142,7 @@ const CATALOGO_DEFINICIONES = Object.freeze({
         codigo: 'REGISTRO_PRESUPUESTAL',
         nombre: 'Registro Presupuestal de Compromisos (RP)',
         categoria: CATEGORIA_DOCUMENTAL.PRESUPUESTAL,
+        cardinalidad: CARDINALIDAD_DOCUMENTAL.SOPORTE_COMPLEMENTARIO_MULTIPLE,
         obligatorioPorDefecto: false,
         requierePertinenciaCuenta: false,
         puedeCompletarSlot: true,
@@ -120,6 +155,7 @@ const CATALOGO_DEFINICIONES = Object.freeze({
         codigo: 'CDP',
         nombre: 'Certificado de Disponibilidad Presupuestal (CDP)',
         categoria: CATEGORIA_DOCUMENTAL.PRESUPUESTAL,
+        cardinalidad: CARDINALIDAD_DOCUMENTAL.SOPORTE_COMPLEMENTARIO_MULTIPLE,
         obligatorioPorDefecto: false,
         requierePertinenciaCuenta: false,
         puedeCompletarSlot: true,
@@ -132,6 +168,7 @@ const CATALOGO_DEFINICIONES = Object.freeze({
         codigo: 'CERTIFICADO_ARL',
         nombre: 'Certificado de Afiliación a Riesgos Laborales (ARL)',
         categoria: CATEGORIA_DOCUMENTAL.SOPORTE,
+        cardinalidad: CARDINALIDAD_DOCUMENTAL.SOPORTE_COMPLEMENTARIO_MULTIPLE,
         obligatorioPorDefecto: false,
         requierePertinenciaCuenta: false,
         puedeCompletarSlot: true,
@@ -144,6 +181,7 @@ const CATALOGO_DEFINICIONES = Object.freeze({
         codigo: 'DESIGNACION_SUPERVISION',
         nombre: 'Designación de Supervisión',
         categoria: CATEGORIA_DOCUMENTAL.SOPORTE,
+        cardinalidad: CARDINALIDAD_DOCUMENTAL.SOPORTE_COMPLEMENTARIO_MULTIPLE,
         obligatorioPorDefecto: false,
         requierePertinenciaCuenta: false,
         puedeCompletarSlot: true,
@@ -156,6 +194,7 @@ const CATALOGO_DEFINICIONES = Object.freeze({
         codigo: 'OTROSI_MODIFICACION',
         nombre: 'Otrosí / Adición / Prórroga / Suspensión',
         categoria: CATEGORIA_DOCUMENTAL.MODIFICACION_CONTRACTUAL,
+        cardinalidad: CARDINALIDAD_DOCUMENTAL.SOPORTE_COMPLEMENTARIO_MULTIPLE,
         obligatorioPorDefecto: false,
         requierePertinenciaCuenta: false,
         puedeCompletarSlot: true,
@@ -168,6 +207,7 @@ const CATALOGO_DEFINICIONES = Object.freeze({
         codigo: 'DESCONOCIDO',
         nombre: 'Documento No Reconocido (Requiere Revisión)',
         categoria: CATEGORIA_DOCUMENTAL.EXCEPCION,
+        cardinalidad: CARDINALIDAD_DOCUMENTAL.NO_APLICABLE,
         obligatorioPorDefecto: false,
         requierePertinenciaCuenta: false,
         puedeCompletarSlot: false,
@@ -181,6 +221,7 @@ const CATALOGO_DEFINICIONES = Object.freeze({
         codigo: 'INDETERMINADO_SIN_TEXTO',
         nombre: 'Documento Escaneado Sin Capa de Texto (Requiere OCR)',
         categoria: CATEGORIA_DOCUMENTAL.EXCEPCION,
+        cardinalidad: CARDINALIDAD_DOCUMENTAL.NO_APLICABLE,
         obligatorioPorDefecto: false,
         requierePertinenciaCuenta: false,
         puedeCompletarSlot: false,
@@ -249,6 +290,11 @@ function afectaCronogramaCuentas(codigo) {
     return Boolean(def && def.afectaCronogramaCuentas);
 }
 
+function obtenerCardinalidad(codigo) {
+    const def = obtenerDefinicion(codigo);
+    return def ? def.cardinalidad : CARDINALIDAD_DOCUMENTAL.NO_APLICABLE;
+}
+
 /**
  * Construye una instancia del Value Object TipoDocumental validada estrictamente
  * contra el catálogo cerrado.
@@ -277,9 +323,12 @@ function crearInventarioBase(versionId = 'INV-SIA-2026-V1') {
 const TipoDocumentalCatalog = Object.freeze({
     CODIGOS,
     CATEGORIA_DOCUMENTAL,
+    IDENTIDAD_CONTRACTUAL,
+    CARDINALIDAD_DOCUMENTAL,
     POLITICA_CONFLICTO_VERSION,
     PERTINENCIA_CUENTA_ORIGEN,
     RELACION_DOCUMENTAL,
+    RELACION_COMPLEMENTARIA,
     DEFINICIONES: CATALOGO_DEFINICIONES,
     CODIGOS_VALIDOS,
     OBLIGATORIOS_CUENTA_DEFAULT,
@@ -287,6 +336,7 @@ const TipoDocumentalCatalog = Object.freeze({
     EXCEPCIONES_NO_INTEGRABLES,
     esCodigoValido,
     obtenerDefinicion,
+    obtenerCardinalidad,
     esObligatorioPorDefecto,
     requierePertinenciaCuenta,
     puedeCompletarSlot,

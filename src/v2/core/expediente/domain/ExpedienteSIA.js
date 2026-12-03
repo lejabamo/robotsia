@@ -117,8 +117,88 @@ class ExpedienteSIA {
         return this.inventarioSnapshot.obligatorios.filter(obl => !vigentes.includes(obl));
     }
 
+    tieneAnomaliaRegistrada(tipoDocumentalAfectadoStr, descripcion) {
+        return this.#anomalias.some(a => {
+            const tipoA = a.tipoDocumentalAfectado ? a.tipoDocumentalAfectado.codigo : null;
+            return tipoA === (tipoDocumentalAfectadoStr || null) && a.descripcion === descripcion;
+        });
+    }
+
     clearDomainEvents() {
         this.domainEvents = [];
+    }
+
+    /**
+     * Reconstruye fielmente un agregado ExpedienteSIA desde persistencia (Data Mapper / ADR-03),
+     * preservando Value Objects, estados de vigencia históricos (VIGENTE/OBSOLETO) y fechas,
+     * sin emitir eventos de dominio duplicados.
+     */
+    static rehidratar({
+        id,
+        inventarioSnapshot = null,
+        documentos = [],
+        evidencias = [],
+        anomalias = [],
+        bloqueado = false
+    }) {
+        const exp = new ExpedienteSIA(id);
+        if (inventarioSnapshot) {
+            exp.inventarioSnapshot = inventarioSnapshot instanceof InventarioSnapshot
+                ? inventarioSnapshot
+                : new InventarioSnapshot(
+                    inventarioSnapshot.versionId,
+                    inventarioSnapshot.obligatorios,
+                    inventarioSnapshot.opcionales
+                );
+        }
+
+        for (const docData of documentos) {
+            const doc = docData instanceof Documento
+                ? docData
+                : new Documento({
+                    hashFisico: docData.hashFisico,
+                    storageLocator: docData.storageLocator,
+                    tipoDocumental: docData.tipoDocumental,
+                    origen: docData.origen,
+                    fechaIntegracion: docData.fechaIntegracion instanceof Date
+                        ? docData.fechaIntegracion
+                        : new Date(docData.fechaIntegracion)
+                });
+            if (docData.estadoVigencia === 'OBSOLETO' && doc.esVigente()) {
+                doc.marcarComoObsoleto();
+            }
+            exp.#documentos.push(doc);
+        }
+
+        for (const evData of evidencias) {
+            const ev = evData instanceof Evidencia
+                ? evData
+                : new Evidencia({
+                    storageLocator: evData.storageLocator,
+                    descripcion: evData.descripcion,
+                    fechaGeneracion: evData.fechaGeneracion instanceof Date
+                        ? evData.fechaGeneracion
+                        : new Date(evData.fechaGeneracion)
+                });
+            exp.#evidencias.push(ev);
+        }
+
+        for (const anData of anomalias) {
+            const an = anData instanceof Anomalia
+                ? anData
+                : new Anomalia({
+                    tipoDocumentalAfectado: anData.tipoDocumentalAfectado || null,
+                    descripcion: anData.descripcion,
+                    fechaRegistro: anData.fechaRegistro instanceof Date
+                        ? anData.fechaRegistro
+                        : new Date(anData.fechaRegistro)
+                });
+            exp.#anomalias.push(an);
+        }
+
+        exp.bloqueado = Boolean(bloqueado);
+        exp.domainEvents = [];
+        return exp;
     }
 }
 module.exports = ExpedienteSIA;
