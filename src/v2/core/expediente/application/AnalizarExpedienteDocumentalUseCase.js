@@ -404,7 +404,8 @@ class AnalizarExpedienteDocumentalUseCase {
                 pages,
                 rawText: item.rawText,
                 hashFisico: item.hashFisico,
-                tamanoBytes: item.tamanoBytes || 0
+                tamanoBytes: item.tamanoBytes || 0,
+                extractionError: item.extractionError || null
             });
 
             const physicalRecord = Object.freeze({
@@ -686,7 +687,15 @@ class AnalizarExpedienteDocumentalUseCase {
                 && !segHasSecurityRisk
             );
 
-            if (seg.tipoDocumental === CODIGOS.INDETERMINADO_SIN_TEXTO) {
+            if (seg.classification.extractionStatus === 'EXTRACTION_ERROR') {
+                pushAnomalia({
+                    categoria: 'EXTRACTION_ERROR',
+                    tipoDocumental: seg.tipoDocumental,
+                    descripcion: `Error técnico de extracción de texto PDF (${(seg.classification.errors || []).join('; ') || 'desconocido'}) — no corresponde a NEEDS_OCR`,
+                    bloqueante: false,
+                    metadata: { segmentId: seg.segmentId, hashFisico: seg.hashFisico, errors: seg.classification.errors || [] }
+                });
+            } else if (seg.tipoDocumental === CODIGOS.INDETERMINADO_SIN_TEXTO) {
                 pushAnomalia({
                     categoria: 'NEEDS_OCR',
                     tipoDocumental: CODIGOS.INDETERMINADO_SIN_TEXTO,

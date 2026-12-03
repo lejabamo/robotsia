@@ -34,7 +34,7 @@ const COMPOSITE_CATEGORY_PRIORITY = Object.freeze({
  * - 'FULL': evalúa todo el texto seguro de la página.
  */
 const PAGE_CLASSIFICATION_RULES = Object.freeze([
-    // 1. INFORME_SUPERVISOR (GC-F05)
+    // 1. INFORME_SUPERVISOR (GC-F05 y formatos genéricos de supervisión/interventoría)
     {
         id: 'HEADER_CODE_GC_F05',
         tipo: CODIGOS.INFORME_SUPERVISOR,
@@ -50,11 +50,27 @@ const PAGE_CLASSIFICATION_RULES = Object.freeze([
         regex: /\bINFORME\s+(?:DE\s+)?RECIBIDO\s+A\s+SATISFACCI[ÓO]N\s+DEL\s+SUPERVISOR\b/i
     },
     {
+        id: 'TITLE_INFORME_SUPERVISOR_GENERIC',
+        tipo: CODIGOS.INFORME_SUPERVISOR,
+        peso: 65,
+        scope: 'HEADER',
+        regex: /(?:^|\n)\s*INFORME\s+(?:DE\s+|DEL\s+)?(?:SUPERVISOR|SUPERVISI[ÓO]N|INTERVENTOR|INTERVENTOR[ÍI]A)\b/,
+        negativeRegex: /\bGC\s*-\s*F\s*0\s*4\b|(?:^|\n)\s*INFORME\s+(?:DE\s+|DEL\s+)?CONTRATISTA\b|\bDOCUMENTOS\s+ANEXOS\b|\bLISTA\s+DE\s+CHEQUEO\b|(?:^|\n)\s*(?:COMPROBANTE\s+DE\s+EGRESO|ACTA\s+DE\s+INICIO|CLAUSULADO)\b/i
+    },
+    {
         id: 'TITLE_INFORME_SUPERVISION_HONORARIOS',
         tipo: CODIGOS.INFORME_SUPERVISOR,
         peso: 45,
         scope: 'HEADER',
         regex: /\bINFORME\s+DE\s+SUPERVISI[ÓO]N\b[\s\S]{0,100}\b(?:PAGO\s+DE\s+HONORARIOS|CERTIFICACI[ÓO]N\s+DE\s+CUMPLIMIENTO|RECIBIDO\s+A\s+SATISFACCI[ÓO]N)\b/i
+    },
+    {
+        id: 'MARKER_SUPERVISOR_CERTIFICA_CUMPLIMIENTO',
+        tipo: CODIGOS.INFORME_SUPERVISOR,
+        peso: 30,
+        scope: 'FULL',
+        regex: /\b(?:EL\s+SUPERVISOR\s+CERTIFICA|INFORME\s+DE\s+SUPERVISI[ÓO]N\s+(?:NO\.?|N[°º]\.?|#)\s*\d+|CERTIFICA\s+(?:EL\s+)?CUMPLIMIENTO\s+(?:PARCIAL\s+)?DE\s+LAS\s+OBLIGACIONES)\b/i,
+        negativeRegex: /\bGC\s*-\s*F\s*0\s*4\b|(?:^|\n)\s*INFORME\s+(?:DE\s+|DEL\s+)?CONTRATISTA\b/i
     },
     {
         id: 'MARKER_TIPO_INFORME_PARCIAL_FINAL',
@@ -81,6 +97,14 @@ const PAGE_CLASSIFICATION_RULES = Object.freeze([
         regex: /\bINFORME\s+(?:DE\s+|DEL\s+)?CONTRATISTA\s+PARA\s+PAGO\s+DE\s+HONORARIOS\b/i
     },
     {
+        id: 'TITLE_INFORME_CONTRATISTA_GENERIC',
+        tipo: CODIGOS.INFORME_CONTRATISTA,
+        peso: 65,
+        scope: 'HEADER',
+        regex: /(?:^|\n)\s*INFORME\s+(?:DE\s+|DEL\s+)?CONTRATISTA\b/,
+        negativeRegex: /\bGC\s*-\s*F\s*0\s*5\b|(?:^|\n)\s*INFORME\s+(?:DE\s+|DEL\s+)?(?:SUPERVISOR|SUPERVISI[ÓO]N|INTERVENTOR)\b|\bINFORME\s+(?:DE\s+)?RECIBIDO\s+A\s+SATISFACCI[ÓO]N\b|\bDOCUMENTOS\s+ANEXOS\b|\bLISTA\s+DE\s+CHEQUEO\b/i
+    },
+    {
         id: 'TITLE_INFORME_ACTIVIDADES_CONTRATISTA',
         tipo: CODIGOS.INFORME_CONTRATISTA,
         peso: 50,
@@ -93,7 +117,7 @@ const PAGE_CLASSIFICATION_RULES = Object.freeze([
         peso: 55,
         scope: 'HEADER',
         regex: /\bCUENTA\s+DE\s+COBRO\b/i,
-        negativeRegex: /\bDOCUMENTOS\s+ANEXOS\b|\bLISTA\s+DE\s+CHEQUEO\b|\bVERIFICACI[ÓO]N\s+DOCUMENTAL\b|\bINFORME\s+(?:DE\s+)?RECIBIDO\s+A\s+SATISFACCI[ÓO]N\b/i
+        negativeRegex: /\bDOCUMENTOS\s+ANEXOS\b|\bLISTA\s+DE\s+CHEQUEO\b|\bVERIFICACI[ÓO]N\s+DOCUMENTAL\b|\bINFORME\s+(?:DE\s+)?RECIBIDO\s+A\s+SATISFACCI[ÓO]N\b|\bINFORME\s+(?:DE\s+|DEL\s+)?(?:SUPERVISOR|SUPERVISI[ÓO]N|INTERVENTOR)\b|\bCOMPROBANTE\s+DE\s+EGRESO\b|\bACTA\s+DE\s+INICIO\b|\bCLAUSULADO\b/i
     },
 
     // 3. COMPROBANTE_EGRESO (CE)
@@ -368,7 +392,13 @@ async function extractPagesFromPdfBuffer(pdfBuffer, pdfParseFn = null) {
         }
     };
 
-    const parsed = await parser(pdfBuffer, options);
+    // Aislar Buffer en un Uint8Array exacto (byteOffset=0, byteLength=exacto) cuando se usa pdf-parse real:
+    // evita el bug de pdf.js 1.10 con el slab pool de 8 KB de Node.js (bad XRef entry en PDFs < 4 KB).
+    const parserInput = pdfParseFn
+        ? pdfBuffer
+        : new Uint8Array(pdfBuffer.buffer.slice(pdfBuffer.byteOffset, pdfBuffer.byteOffset + pdfBuffer.byteLength));
+
+    const parsed = await parser(parserInput, options);
     const totalPages = parsed.numpages || pages.length;
 
     // Fallback defensivo si un mock de pdfParse no invoca pagerender
@@ -489,6 +519,7 @@ class RuleBasedDocumentClassifier {
         const hashFisico = typeof input.hashFisico === 'string' ? input.hashFisico : null;
         const tamanoBytes = typeof input.tamanoBytes === 'number' && input.tamanoBytes >= 0 ? input.tamanoBytes : 0;
         const excedeLimiteTamano = tamanoBytes > (this.pdfMaxSizeMB * 1024 * 1024);
+        const extractionError = input.extractionError ? String(input.extractionError) : null;
 
         const normalizedPages = normalizeInputPages(input);
         const totalPages = normalizedPages.length;
@@ -500,6 +531,32 @@ class RuleBasedDocumentClassifier {
 
         if (excedeLimiteTamano) {
             warnings.push(`FILE_EXCEEDS_MAX_SIZE_MB_${this.pdfMaxSizeMB}`);
+        }
+
+        // 0. Error técnico de extracción PDF: jamás confundir con documento escaneado (NEEDS_OCR)
+        if (extractionError) {
+            warnings.push('PDF_TEXT_EXTRACTION_ERROR');
+            return Object.freeze({
+                hashFisico,
+                tamanoBytes,
+                paginas: totalPages,
+                excedeLimiteTamano,
+                processingType: 'NONE',
+                extractionStatus: 'EXTRACTION_ERROR',
+                tipoDocumental: CODIGOS.DESCONOCIDO,
+                tiposDetectadosSecundarios: Object.freeze([]),
+                esDocumentoCompuesto: false,
+                metodoClasificacion: 'WHITEBOX_RULES',
+                scoreHeuristico: 0,
+                confianzaClasificacion: 0,
+                evidencias: Object.freeze([]),
+                segmentosDetectados: Object.freeze([]),
+                securityFlags: Object.freeze([]),
+                securityDetections: Object.freeze([]),
+                contradictions: Object.freeze([]),
+                warnings: Object.freeze(warnings),
+                errors: Object.freeze([extractionError])
+            });
         }
 
         // 1. Sanitizar cada página y aislar líneas maliciosas antes de cualquier regla
@@ -717,6 +774,11 @@ class RuleBasedDocumentClassifier {
             const marginAgg = topAgg ? (secondAgg ? topAgg.score - secondAgg.score : topAgg.score) : 0;
 
             if (!topAgg || topAgg.score < this.documentMinScore || (secondAgg && marginAgg < this.ambiguityMargin)) {
+                if (!topAgg || topAgg.score === 0) {
+                    warnings.push('UNKNOWN_DOCUMENT_TYPE_WITH_NATIVE_TEXT');
+                } else {
+                    warnings.push('INSUFFICIENT_OR_AMBIGUOUS_CLASSIFICATION_EVIDENCE');
+                }
                 warnings.push('ABSTENTION_INSUFFICIENT_OR_AMBIGUOUS_EVIDENCE');
                 return Object.freeze({
                     hashFisico,

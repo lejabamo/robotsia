@@ -1160,9 +1160,13 @@ function renderTabInventarioYEvidencias(data) {
               const drvInfo = f.derivado && f.derivado.metodoTransformacion !== 'NONE'
                 ? `<span class="badge badge-done" style="font-size:0.74rem">${esc(f.derivado.metodoTransformacion)} (${formatBytes(f.derivado.tamanoDerivadoBytes)})</span>`
                 : (f.excedeLimiteTamano ? '<span class="badge badge-pending" style="font-size:0.74rem">Excede 4 MB</span>' : '<span style="color:var(--text-3);font-size:0.84rem">Original apto</span>');
-              const extBadge = f.extractionStatus === 'NEEDS_OCR'
-                ? '<span class="badge badge-pending" style="font-size:0.75rem">NEEDS_OCR</span>'
-                : `<span class="badge badge-done" style="font-size:0.75rem">${esc(f.extractionStatus)}</span>`;
+              const extBadge = f.extractionStatus === 'EXTRACTION_ERROR'
+                ? '<span class="badge badge-error" style="font-size:0.75rem">EXTRACTION_ERROR</span>'
+                : f.extractionStatus === 'NEEDS_OCR'
+                  ? '<span class="badge badge-pending" style="font-size:0.75rem">NEEDS_OCR</span>'
+                  : f.extractionStatus === 'PARTIAL'
+                    ? '<span class="badge badge-pending" style="font-size:0.75rem">PARTIAL</span>'
+                    : `<span class="badge badge-done" style="font-size:0.75rem">${esc(f.extractionStatus)}</span>`;
               return `
                 <tr>
                   <td>

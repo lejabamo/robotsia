@@ -190,18 +190,21 @@ async function analizarExpedienteDesdeDirectorio({
         const hashFisico = crypto.createHash('sha256').update(buf).digest('hex');
 
         let pages = [];
+        let extractionError = null;
         try {
             const extracted = await extractPagesFromPdfBuffer(buf, pdfParseFn);
             pages = extracted.pages;
-        } catch (_) {
-            pages = [{ pageNumber: 1, text: '' }];
+        } catch (err) {
+            extractionError = err?.message || 'PDF_TEXT_EXTRACTION_FAILED';
+            pages = [];
         }
 
         documentosEntrada.push({
             hashFisico,
             storageLocator: fullPath,
             tamanoBytes: buf.length,
-            pages
+            pages,
+            extractionError
         });
     }
 

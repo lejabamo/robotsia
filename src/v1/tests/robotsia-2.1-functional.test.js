@@ -10,6 +10,10 @@ const { procesarCargaSIA } = require('../../workers/sia-worker');
 const { SqliteExpedienteRepository } = require('../../v2/infrastructure/persistence/SqliteExpedienteRepository');
 const { createExpedienteRouter } = require('../../api/routes/expediente-routes');
 const { requiereRol } = require('../../api/middleware/auth');
+const {
+  RuleBasedDocumentClassifier,
+  extractPagesFromPdfBuffer
+} = require('../../v2/infrastructure/classification/RuleBasedDocumentClassifier');
 
 function writeSyntheticPdf(dirPath, fileName, textPayload) {
   const fullPath = path.join(dirPath, fileName);
@@ -381,5 +385,81 @@ describe('RobotSIA 2.1 RC1 — Gestión Documental Interactiva, Resolución Huma
       if (prevBlock === undefined) delete process.env.BLOCK_EXTERNAL_INTEGRATIONS;
       else process.env.BLOCK_EXTERNAL_INTEGRATIONS = prevBlock;
     }
+  });
+
+  test('05. RC1-BUG-001: extracción determinista con Buffer subvista (byteOffset > 0), diferenciación EXTRACTION_ERROR vs NEEDS_OCR y clasificación genérica de INFORME DEL SUPERVISOR', async () => {
+    // 5a. Construir PDF real mínimo (< 4 KB) alojado dentro de un slab de 8192 bytes con byteOffset > 0
+    const buildMinimalRealPdf = (line) => {
+      const streamBody = `BT /F1 12 Tf 40 720 Td (${line}) Tj ET`;
+      const objects = [
+        '1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n',
+        '2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n',
+        '3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >> endobj\n',
+        `4 0 obj << /Length ${Buffer.byteLength(streamBody, 'latin1')} >> stream\n${streamBody}\nendstream endobj\n`,
+        '5 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> endobj\n'
+      ];
+      let pdf = '%PDF-1.4\n';
+      const offsets = [0];
+      for (const obj of objects) {
+        offsets.push(Buffer.byteLength(pdf, 'latin1'));
+        pdf += obj;
+      }
+      const xrefOffset = Buffer.byteLength(pdf, 'latin1');
+      pdf += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
+      for (let i = 1; i < offsets.length; i++) {
+        pdf += `${String(offsets[i]).padStart(10, '0')} 00000 n \n`;
+      }
+      pdf += `trailer << /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xrefOffset}\n%%EOF\n`;
+      return Buffer.from(pdf, 'latin1');
+    };
+
+    const rawPdf = buildMinimalRealPdf('INFORME DEL SUPERVISOR Contrato No. 9100-2026 Pago No. 2');
+    const slab = Buffer.alloc(8192, 0x58); // Simula el Buffer pool de 8 KB de Node.js con datos previos
+    rawPdf.copy(slab, 2400);
+    const pooledSubarray = slab.subarray(2400, 2400 + rawPdf.length);
+    expect(pooledSubarray.byteOffset).toBe(2400);
+    expect(pooledSubarray.buffer.byteLength).toBe(8192);
+
+    const extracted = await extractPagesFromPdfBuffer(pooledSubarray);
+    expect(extracted.numpages).toBe(1);
+    expect(extracted.pages[0].text).toContain('INFORME DEL SUPERVISOR');
+
+    // 5b. Diferenciar estrictamente EXTRACTION_ERROR vs NEEDS_OCR vs evidencia insuficiente vs desconocido
+    const classifier = new RuleBasedDocumentClassifier();
+    const errCls = classifier.classify({ pages: [], extractionError: 'FormatError: bad XRef entry' });
+    expect(errCls.extractionStatus).toBe('EXTRACTION_ERROR');
+    expect(errCls.tipoDocumental).toBe('DESCONOCIDO');
+    expect(errCls.warnings).toContain('PDF_TEXT_EXTRACTION_ERROR');
+    expect(errCls.warnings).not.toContain('NO_EXTRACTABLE_NATIVE_TEXT_REQUIRES_OCR');
+
+    const ocrCls = classifier.classify({ pages: [{ pageNumber: 1, text: '' }] });
+    expect(ocrCls.extractionStatus).toBe('NEEDS_OCR');
+    expect(ocrCls.tipoDocumental).toBe('INDETERMINADO_SIN_TEXTO');
+
+    const unknownCls = classifier.classify({ pages: [{ pageNumber: 1, text: 'Documento administrativo genérico sin encabezados del catálogo SIA.' }] });
+    expect(unknownCls.tipoDocumental).toBe('DESCONOCIDO');
+    expect(unknownCls.warnings).toContain('UNKNOWN_DOCUMENT_TYPE_WITH_NATIVE_TEXT');
+
+    // 5c. Formato genérico de INFORME DEL SUPERVISOR que menciona "Cuenta de cobro No. 2" y "el informe del contratista" en prosa NO se confunde ni se invalida
+    const supGenericText = [
+      'INFORME DEL SUPERVISOR',
+      'Contrato No. 9100-2026. Cuenta de cobro No. 2. Pago No. 2.',
+      'Periodo de la cuenta: del 01/11/2026 al 30/11/2026.',
+      'Informe de supervision No. 2. Version 1.',
+      'El supervisor certifica el cumplimiento de las obligaciones contractuales durante el periodo indicado.',
+      'Se reviso el informe del contratista de la cuenta de cobro No. 2.'
+    ].join('\n');
+    const supCls = classifier.classify({ pages: [{ pageNumber: 1, text: supGenericText }] });
+    expect(supCls.tipoDocumental).toBe('INFORME_SUPERVISOR');
+    expect(supCls.extractionStatus).toBe('SUCCESS');
+
+    const conGenericText = [
+      'INFORME DEL CONTRATISTA',
+      'Contrato No. 9100-2026. Cuenta de cobro No. 2. Pago No. 2.',
+      'Informe de actividades No. 2 presentado por el contratista.'
+    ].join('\n');
+    const conCls = classifier.classify({ pages: [{ pageNumber: 1, text: conGenericText }] });
+    expect(conCls.tipoDocumental).toBe('INFORME_CONTRATISTA');
+    expect(conCls.extractionStatus).toBe('SUCCESS');
   });
 });
