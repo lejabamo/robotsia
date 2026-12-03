@@ -203,7 +203,7 @@ describe('AGENT-01.2 — RuleBasedDocumentClassifier (White-Box First)', () => {
             expect(result.tiposDetectadosSecundarios).toEqual([]);
         });
 
-        test('OTROSÍ que menciona "AL CLAUSULADO COMPLEMENTARIO" se clasifica como OTROSI_MODIFICACION y nunca como CLAUSULADO_CONTRATO', () => {
+        test('OTROSÍ que cita en prosa un Certificado de Disponibilidad Presupuestal NO se marca como documento compuesto (regresión GT-22)', () => {
             const result = classifier.classify({
                 pages: [
                     {
@@ -213,6 +213,10 @@ describe('AGENT-01.2 — RuleBasedDocumentClassifier (White-Box First)', () => {
                     {
                         pageNumber: 2,
                         text: 'Se aclara que el plazo inicia a partir de la suscripción del acta de inicio.\nCLÁUSULA TERCERA PLAZO del clausulado complementario, la cual quedará así: contrato de Prestación de Servicios.'
+                    },
+                    {
+                        pageNumber: 3,
+                        text: 'SUSTENTO ECONÓMICO: La adición en valor del contrato de prestación de servicios No. 4502-2026, se encuentra respaldada con el Certificado de Disponibilidad Presupuestal No. 9876 del 15 de julio del 2026, expedido por la Secretaría de Hacienda.'
                     }
                 ],
                 hashFisico: '6'.repeat(64)
@@ -220,6 +224,27 @@ describe('AGENT-01.2 — RuleBasedDocumentClassifier (White-Box First)', () => {
 
             expect(result.tipoDocumental).toBe(CODIGOS.OTROSI_MODIFICACION);
             expect(result.esDocumentoCompuesto).toBe(false);
+            expect(result.tiposDetectadosSecundarios).toEqual([]);
+        });
+
+        test('documento compuesto real con página de encabezado formal CDP sí detecta CDP como segmento secundario', () => {
+            const result = classifier.classify({
+                pages: [
+                    {
+                        pageNumber: 1,
+                        text: 'OTROSÍ No. 01 AL CLAUSULADO COMPLEMENTARIO DEL CONTRATO ELECTRÓNICO No. 4502-2026.\nCLÁUSULA PRIMERA: ADICIONAR EL VALOR.'
+                    },
+                    {
+                        pageNumber: 2,
+                        text: 'ENTIDAD TERRITORIAL NIT. 890000001-1\nCERTIFICADO DE DISPONIBILIDAD PRESUPUESTAL\nCertificado No. 9876 Vigencia Fiscal: 2.026 Fecha de Vencimiento 31/12/2026'
+                    }
+                ],
+                hashFisico: 'a'.repeat(64)
+            });
+
+            expect(result.tipoDocumental).toBe(CODIGOS.OTROSI_MODIFICACION);
+            expect(result.esDocumentoCompuesto).toBe(true);
+            expect(result.tiposDetectadosSecundarios).toEqual([CODIGOS.CDP]);
         });
 
         test('CLAUSULADO multipágina que cita "del acta de inicio" en prosa no se marca como documento compuesto', () => {

@@ -125,7 +125,9 @@ const PAGE_CLASSIFICATION_RULES = Object.freeze([
         tipo: CODIGOS.REGISTRO_PRESUPUESTAL,
         peso: 75,
         scope: 'HEADER',
-        regex: /\bREGISTRO\s+PRESUPUESTAL\s+DE\s+COMPROMISOS?\b/i
+        // Encabezado formal en mayúsculas (evita citas en prosa dentro de otrosíes o clausulados)
+        regex: /\bREGISTRO\s+PRESUPUESTAL\s+DE\s+COMPROMISOS?\b/,
+        negativeRegex: /\b(?:con\s+el|mediante\s+(?:el\s+)?|seg[úu]n\s+(?:el\s+)?|respaldad[ao]\s+(?:con|por)\s+(?:el\s+)?|amparad[ao]\s+(?:con|en)\s+(?:el\s+)?)\s*registro\s+presupuestal\b/i
     },
     {
         id: 'TITLE_REGISTRO_PRESUPUESTAL_SHORT',
@@ -148,7 +150,9 @@ const PAGE_CLASSIFICATION_RULES = Object.freeze([
         tipo: CODIGOS.CDP,
         peso: 75,
         scope: 'HEADER',
-        regex: /\bCERTIFICADO\s+DE\s+DISPONIBILIDAD\s+PRESUPUESTAL\b/i
+        // Encabezado formal en mayúsculas sostenidas para diferenciar un documento CDP real de una cita textual en prosa
+        regex: /\bCERTIFICADO\s+DE\s+DISPONIBILIDAD\s+PRESUPUESTAL\b/,
+        negativeRegex: /\b(?:con\s+el|del|mediante\s+(?:el\s+)?|seg[úu]n\s+(?:el\s+)?|respaldad[ao]\s+(?:con|por)\s+(?:el\s+)?|amparad[ao]\s+(?:con|en)\s+(?:el\s+)?)\s*certificado\s+de\s+disponibilidad\s+presupuestal\b/i
     },
     {
         id: 'MARKER_CDP_VIGENCIA_VENCIMIENTO',
