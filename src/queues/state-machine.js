@@ -45,7 +45,7 @@ const ESTADOS = {
     fase: 'validacion',
     progreso: 40,
     descripcion: 'Validando tamaño de archivos PDF',
-    transiciones: ['pdfs_validados', 'requiere_reescaneo', 'error']
+    transiciones: ['pdfs_validados', 'requiere_reescaneo', 'requiere_correccion_documentos', 'error']
   },
   requiere_reescaneo: {
     fase: 'validacion',
@@ -66,7 +66,7 @@ const ESTADOS = {
     fase: 'carga_sia',
     progreso: 55,
     descripcion: 'Cargando documentos en SIA Observa',
-    transiciones: ['carga_completada', 'error']
+    transiciones: ['carga_completada', 'requiere_correccion_documentos', 'error']
   },
   carga_completada: {
     fase: 'verificacion_carga',
@@ -88,7 +88,7 @@ const ESTADOS = {
     fase: 'extraccion',
     progreso: 75,
     descripcion: 'Extrayendo datos contractuales con IA',
-    transiciones: ['datos_extraidos', 'error']
+    transiciones: ['datos_extraidos', 'requiere_correccion_documentos', 'error']
   },
   datos_extraidos: {
     fase: 'certificado',

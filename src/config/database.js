@@ -152,6 +152,10 @@ function initDatabase() {
   try { db.exec("ALTER TABLE solicitudes ADD COLUMN cedula_nit TEXT"); } catch (e) {}
   try { db.exec("ALTER TABLE solicitudes ADD COLUMN codigo_proceso TEXT"); } catch (e) {}
 
+  // Migración aditiva V2 unificada (AGENT-01.4 / AGENT-01.5 — única fuente de verdad documental)
+  const { SqliteExpedienteRepository } = require('../v2/infrastructure/persistence/SqliteExpedienteRepository');
+  new SqliteExpedienteRepository({ db });
+
   log.info('✅ Base de datos inicializada');
   return db;
 }

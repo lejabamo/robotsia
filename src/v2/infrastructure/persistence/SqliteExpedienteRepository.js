@@ -6,8 +6,9 @@ const Database = require('better-sqlite3');
 const IExpedienteRepository = require('../../core/expediente/domain/IExpedienteRepository');
 const ExpedienteSIA = require('../../core/expediente/domain/ExpedienteSIA');
 
-const SCHEMA_VERSION = 1;
+const SCHEMA_VERSION = 2;
 const SCHEMA_MIGRATION_NAME = '001_v2_expediente_document_brain_unified';
+const SCHEMA_MIGRATION_V2_NAME = '002_v2_derived_files_and_upload_idempotency';
 
 class OptimisticConcurrencyError extends Error {
     constructor(expedienteId, expectedVersion, actualVersion) {
@@ -224,6 +225,40 @@ CREATE TABLE IF NOT EXISTS expediente_decisiones_humanas (
 
 CREATE INDEX IF NOT EXISTS idx_exp_decisiones_expediente
     ON expediente_decisiones_humanas(expediente_id, fecha_decision);
+
+CREATE TABLE IF NOT EXISTS expediente_archivos_derivados (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    expediente_id TEXT NOT NULL,
+    hash_original TEXT NOT NULL,
+    ruta_original TEXT NOT NULL,
+    hash_derivado TEXT NOT NULL,
+    ruta_derivado TEXT NOT NULL,
+    metodo_transformacion TEXT NOT NULL,
+    tamano_original_bytes INTEGER NOT NULL DEFAULT 0,
+    tamano_derivado_bytes INTEGER NOT NULL DEFAULT 0,
+    integridad_ok INTEGER NOT NULL DEFAULT 1,
+    cumple_limite_tamano INTEGER NOT NULL DEFAULT 1,
+    paginas_original INTEGER,
+    paginas_derivado INTEGER,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (expediente_id) REFERENCES expedientes_sia(expediente_id) ON DELETE CASCADE,
+    UNIQUE(expediente_id, hash_original)
+);
+
+CREATE INDEX IF NOT EXISTS idx_exp_derivados_hash
+    ON expediente_archivos_derivados(expediente_id, hash_original, hash_derivado);
+
+CREATE TABLE IF NOT EXISTS expediente_operaciones_carga (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    expediente_id TEXT NOT NULL,
+    version_concurrencia INTEGER NOT NULL,
+    clave_idempotencia TEXT NOT NULL,
+    estado_operacion TEXT NOT NULL CHECK(estado_operacion IN ('COMPLETADA','BLOQUEADA','ERROR')),
+    resultado_json TEXT,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (expediente_id) REFERENCES expedientes_sia(expediente_id) ON DELETE CASCADE,
+    UNIQUE(expediente_id, version_concurrencia, clave_idempotencia)
+);
 `;
 
 function computeStableHash(obj) {
@@ -309,7 +344,11 @@ class SqliteExpedienteRepository extends IExpedienteRepository {
             this.db.prepare(`
                 INSERT OR IGNORE INTO v2_schema_migrations (version, name)
                 VALUES (?, ?)
-            `).run(SCHEMA_VERSION, SCHEMA_MIGRATION_NAME);
+            `).run(1, SCHEMA_MIGRATION_NAME);
+            this.db.prepare(`
+                INSERT OR IGNORE INTO v2_schema_migrations (version, name)
+                VALUES (?, ?)
+            `).run(SCHEMA_VERSION, SCHEMA_MIGRATION_V2_NAME);
         });
         tx();
         return this.obtenerVersionEsquema();
@@ -728,6 +767,7 @@ class SqliteExpedienteRepository extends IExpedienteRepository {
             return {
                 expedienteId,
                 versionConcurrencia: nextVersion,
+                snapshotHash,
                 idempotentNoOp: isExactIdempotentRepeat,
                 insertedEventsCount
             };
@@ -818,6 +858,7 @@ class SqliteExpedienteRepository extends IExpedienteRepository {
         return {
             expediente,
             versionConcurrencia: header.version_concurrencia,
+            snapshotHash: header.snapshot_hash,
             estadoAgregado: header.estado_agregado,
             solicitudId: header.solicitud_id,
             codigoContrato: header.codigo_contrato,
@@ -832,8 +873,103 @@ class SqliteExpedienteRepository extends IExpedienteRepository {
             anomaliasYConflictos,
             seleccionActiva,
             eventosDominio,
-            decisionesHumanas
+            decisionesHumanas,
+            archivosDerivados: this.listarArchivosDerivados(expedienteId)
         };
+    }
+
+    registrarArchivosDerivados(expedienteId, derivados = []) {
+        if (!Array.isArray(derivados) || derivados.length === 0) return 0;
+        const tx = this.db.transaction(() => {
+            const upsert = this.db.prepare(`
+                INSERT INTO expediente_archivos_derivados (
+                    expediente_id, hash_original, ruta_original, hash_derivado, ruta_derivado,
+                    metodo_transformacion, tamano_original_bytes, tamano_derivado_bytes,
+                    integridad_ok, cumple_limite_tamano, paginas_original, paginas_derivado
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(expediente_id, hash_original) DO UPDATE SET
+                    hash_derivado = excluded.hash_derivado,
+                    ruta_derivado = excluded.ruta_derivado,
+                    metodo_transformacion = excluded.metodo_transformacion,
+                    tamano_derivado_bytes = excluded.tamano_derivado_bytes,
+                    integridad_ok = excluded.integridad_ok,
+                    cumple_limite_tamano = excluded.cumple_limite_tamano,
+                    paginas_original = excluded.paginas_original,
+                    paginas_derivado = excluded.paginas_derivado
+            `);
+            let count = 0;
+            for (const d of derivados) {
+                if (!d.hashOriginal || !d.hashDerivado) continue;
+                upsert.run(
+                    expedienteId,
+                    d.hashOriginal,
+                    d.rutaOriginal || '',
+                    d.hashDerivado,
+                    d.rutaDerivado || d.rutaOriginal || '',
+                    d.metodoTransformacion || 'NONE',
+                    d.tamanoOriginalBytes || 0,
+                    d.tamanoDerivadoBytes || d.tamanoOriginalBytes || 0,
+                    d.integridadDerivadoOk === false ? 0 : 1,
+                    d.cumpleLimiteTamano === false ? 0 : 1,
+                    d.paginasOriginal ?? null,
+                    d.paginasDerivado ?? null
+                );
+                count++;
+            }
+            return count;
+        });
+        return tx();
+    }
+
+    listarArchivosDerivados(expedienteId) {
+        return this.db.prepare(`
+            SELECT * FROM expediente_archivos_derivados
+            WHERE expediente_id = ?
+            ORDER BY id ASC
+        `).all(expedienteId).map(r => ({
+            hashOriginal: r.hash_original,
+            rutaOriginal: r.ruta_original,
+            hashDerivado: r.hash_derivado,
+            rutaDerivado: r.ruta_derivado,
+            metodoTransformacion: r.metodo_transformacion,
+            tamanoOriginalBytes: r.tamano_original_bytes,
+            tamanoDerivadoBytes: r.tamano_derivado_bytes,
+            integridadDerivadoOk: Boolean(r.integridad_ok),
+            cumpleLimiteTamano: Boolean(r.cumple_limite_tamano),
+            paginasOriginal: r.paginas_original,
+            paginasDerivado: r.paginas_derivado
+        }));
+    }
+
+    obtenerOperacionCarga(expedienteId, versionConcurrencia, claveIdempotencia) {
+        const row = this.db.prepare(`
+            SELECT * FROM expediente_operaciones_carga
+            WHERE expediente_id = ? AND version_concurrencia = ? AND clave_idempotencia = ?
+        `).get(expedienteId, versionConcurrencia, claveIdempotencia);
+        if (!row) return null;
+        return {
+            expedienteId: row.expediente_id,
+            versionConcurrencia: row.version_concurrencia,
+            claveIdempotencia: row.clave_idempotencia,
+            estadoOperacion: row.estado_operacion,
+            resultado: row.resultado_json ? JSON.parse(row.resultado_json) : null,
+            createdAt: row.created_at
+        };
+    }
+
+    registrarOperacionCarga({ expedienteId, versionConcurrencia, claveIdempotencia, estadoOperacion, resultado = null }) {
+        const res = this.db.prepare(`
+            INSERT OR IGNORE INTO expediente_operaciones_carga (
+                expediente_id, version_concurrencia, clave_idempotencia, estado_operacion, resultado_json
+            ) VALUES (?, ?, ?, ?, ?)
+        `).run(
+            expedienteId,
+            versionConcurrencia,
+            claveIdempotencia,
+            estadoOperacion,
+            resultado ? JSON.stringify(resultado) : null
+        );
+        return res.changes > 0;
     }
 
     async obtenerAnalisisPorSolicitud(solicitudId, numeroCuenta = null) {

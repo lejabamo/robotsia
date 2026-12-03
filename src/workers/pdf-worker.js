@@ -1,31 +1,172 @@
 /**
- * Worker: Validación y compresión de PDFs
+ * Worker: Validación física de PDFs y punto único de despacho del Cerebro Documental (V2)
+ *
+ * Responsabilidad estricta:
+ * - Valida rutas (anti path-traversal), integridad física y compresión NO destructiva (_derived/).
+ * - Invoca UNA sola vez el Cerebro Documental V2 (AnalizarExpedienteDocumentalUseCase via DocumentBrainBridge).
+ * - No contiene reglas de clasificación documental ni selección de archivos.
+ * - Ante bloqueos funcionales o fallos de compresión, detiene limpiamente sin ciclos infinitos de reintento.
  */
-const { validarYComprimirPDFs } = require('../utils/pdf-validator');
-const { solicitudes } = require('../config/database');
-const { transicionar } = require('../queues/queue-manager');
 const path = require('path');
 const fs = require('fs');
+const { validarYComprimirPDFs } = require('../utils/pdf-validator');
+const database = require('../config/database');
+const queueManager = require('../queues/queue-manager');
+const {
+  analizarExpedienteDesdeDirectorio,
+  createSharedRepositoryFromDatabaseModule,
+  validatePathWithinRoot,
+  parseCuentaSolicitada,
+  OPERATIONAL_STATUS
+} = require('../v2/infrastructure/bridge/DocumentBrainBridge');
 
-async function procesarValidacionPdf(job) {
+async function procesarValidacionPdf(job, deps = {}) {
   const { solicitudId, contrato } = job.data;
-  await transicionar(solicitudId, 'validando_pdfs');
+  const solicitudesRepo = deps.solicitudes || database.solicitudes;
+  const auditoriaRepo = deps.auditoria || database.auditoria;
+  const transicionarFn = deps.transicionar || queueManager.transicionar;
+  const validarPdfsFn = deps.validarYComprimirPDFs || validarYComprimirPDFs;
+  const downloadsRoot = deps.downloadsRoot || path.resolve(__dirname, '../../downloads');
+  const downloadDir = deps.downloadDir || path.join(downloadsRoot, String(contrato));
 
-  const downloadDir = path.join(__dirname, '../../downloads', contrato);
-  const archivos = fs.readdirSync(downloadDir)
-    .filter(f => f.endsWith('.pdf'))
-    .map(f => path.join(downloadDir, f));
+  await transicionarFn(solicitudId, 'validando_pdfs');
 
-  const resultado = await validarYComprimirPDFs(archivos);
-
-  if (resultado.exito) {
-    await transicionar(solicitudId, 'pdfs_validados');
-  } else if (resultado.requiereIntervencion) {
-    await transicionar(solicitudId, 'requiere_reescaneo');
-    throw new Error('PDFs requieren re-escaneo manual');
+  // 1. Validar ruta contra path traversal
+  const safeDownloadDir = validatePathWithinRoot(downloadDir, downloadsRoot);
+  if (!fs.existsSync(safeDownloadDir)) {
+    auditoriaRepo.registrar(solicitudId, 'VALIDACION', 'INVENTORY_DIR_MISSING', `Directorio no encontrado para solicitud #${solicitudId}`, 'error');
+    await transicionarFn(solicitudId, 'requiere_correccion_documentos');
+    return {
+      exito: false,
+      bloqueado: true,
+      estadoOperacional: OPERATIONAL_STATUS.ERROR_TECNICO_PERMANENTE,
+      motivosBloqueo: ['INVENTORY_DIRECTORY_NOT_FOUND']
+    };
   }
 
-  return resultado;
+  // Leer exclusivamente PDFs originales de primer nivel (jamás _derived/)
+  const archivos = fs.readdirSync(safeDownloadDir, { withFileTypes: true })
+    .filter(e => e.isFile() && e.name.toLowerCase().endsWith('.pdf'))
+    .map(e => validatePathWithinRoot(path.join(safeDownloadDir, e.name), safeDownloadDir))
+    .sort((a, b) => a.localeCompare(b));
+
+  // 2. Validación física y compresión NO destructiva (originales intactos, derivados en _derived/)
+  const resultadoPdf = await validarPdfsFn(archivos, {
+    maxSizeBytes: deps.maxSizeBytes,
+    compressorFn: deps.compressorFn
+  });
+
+  // 3. Invocar punto único del Cerebro Documental V2 sobre originales inmutables
+  const solicitud = solicitudesRepo.obtener(solicitudId);
+  const numeroCuentaSolicitada = parseCuentaSolicitada(
+    job.data.numeroCuentaSolicitada ?? solicitud?.numero_pago ?? null
+  );
+
+  const expedienteRepository = deps.expedienteRepository
+    || createSharedRepositoryFromDatabaseModule(database);
+
+  const brainResult = await analizarExpedienteDesdeDirectorio({
+    solicitudId,
+    codigoContrato: contrato,
+    numeroCuentaSolicitada,
+    downloadDir: safeDownloadDir,
+    allowedRootDir: downloadsRoot,
+    derivados: resultadoPdf.detalleArchivos || [],
+    expedienteRepository,
+    pdfParseFn: deps.pdfParseFn || null,
+    expectedVersion: job.data.expectedVersion ?? null
+  });
+
+  const evalEstado = brainResult.analysisResult.evaluacionEstado;
+  const operationalContract = {
+    solicitudId,
+    contrato,
+    expedienteId: brainResult.expedienteId,
+    numeroCuentaSolicitada: brainResult.numeroCuentaSolicitada,
+    inventarioVersion: brainResult.inventarioVersion,
+    versionConcurrencia: brainResult.versionConcurrencia,
+    snapshotHash: brainResult.snapshotHash
+  };
+
+  // 4. Si falló la generación de derivados técnicamente válidos (< 4 MB) -> requiere_reescaneo (sin retry infinito)
+  if (resultadoPdf.requiereIntervencion) {
+    auditoriaRepo.registrar(
+      solicitudId,
+      'VALIDACION',
+      'PDF_DERIVED_FAILED',
+      `Expediente ${brainResult.expedienteId}: ${resultadoPdf.fallidos} archivo(s) exceden límite sin compresión válida`,
+      'warn',
+      null,
+      { expedienteId: brainResult.expedienteId, versionConcurrencia: brainResult.versionConcurrencia }
+    );
+    await transicionarFn(solicitudId, 'requiere_reescaneo');
+    return {
+      exito: false,
+      bloqueado: true,
+      requiereIntervencion: true,
+      estadoOperacional: OPERATIONAL_STATUS.BLOQUEO_DOCUMENTAL,
+      ...operationalContract,
+      resultadoPdf,
+      motivosBloqueo: ['PDF_COMPRESSION_FAILED_REQUIRES_RESCAN']
+    };
+  }
+
+  // 5. Si el Cerebro Documental determina bloqueo/faltantes/conflictos -> detener limpiamente (0 despacho a SIA)
+  if (!evalEstado.completitudFinal.completo || evalEstado.completitudFinal.bloqueado || !evalEstado.aptitudCargaSia.aptoTecnicoParaCarga) {
+    const motivos = evalEstado.completitudFinal.motivosBloqueo;
+    auditoriaRepo.registrar(
+      solicitudId,
+      'VALIDACION',
+      'EXPEDIENTE_BLOQUEADO_DOCUMENTAL',
+      `Expediente ${brainResult.expedienteId} (v${brainResult.versionConcurrencia}) bloqueado: ${motivos.join(', ')}`,
+      'warn',
+      null,
+      {
+        expedienteId: brainResult.expedienteId,
+        versionConcurrencia: brainResult.versionConcurrencia,
+        coberturaPorTipo: evalEstado.coberturaRequisitos.porcentajeCoberturaPorTipo,
+        motivosBloqueo: motivos
+      }
+    );
+    await transicionarFn(solicitudId, 'requiere_correccion_documentos');
+    return {
+      exito: false,
+      bloqueado: true,
+      estadoOperacional: OPERATIONAL_STATUS.BLOQUEO_DOCUMENTAL,
+      ...operationalContract,
+      resultadoPdf,
+      evaluacionEstado: evalEstado,
+      motivosBloqueo: motivos
+    };
+  }
+
+  // 6. Validación técnica + análisis documental aptos -> despachar siguiente etapa con contrato operacional exacto
+  auditoriaRepo.registrar(
+    solicitudId,
+    'VALIDACION',
+    'EXPEDIENTE_APTO_TECNICO',
+    `Expediente ${brainResult.expedienteId} (v${brainResult.versionConcurrencia}) apto técnicamente`,
+    'success',
+    null,
+    { expedienteId: brainResult.expedienteId, versionConcurrencia: brainResult.versionConcurrencia }
+  );
+
+  await transicionarFn(solicitudId, 'pdfs_validados', {
+    expedienteId: brainResult.expedienteId,
+    numeroCuentaSolicitada: brainResult.numeroCuentaSolicitada,
+    inventarioVersion: brainResult.inventarioVersion,
+    versionConcurrencia: brainResult.versionConcurrencia,
+    snapshotHash: brainResult.snapshotHash
+  });
+
+  return {
+    exito: true,
+    bloqueado: false,
+    estadoOperacional: OPERATIONAL_STATUS.APTO_TECNICO_SIN_AUTORIZACION,
+    ...operationalContract,
+    resultadoPdf,
+    evaluacionEstado: evalEstado
+  };
 }
 
 module.exports = { procesarValidacionPdf };

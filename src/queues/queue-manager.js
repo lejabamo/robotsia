@@ -97,7 +97,7 @@ async function agregarJob(queueName, data, options = {}) {
 /**
  * Transiciona el estado de una solicitud y encola el siguiente paso.
  */
-async function transicionar(solicitudId, nuevoEstado) {
+async function transicionar(solicitudId, nuevoEstado, extraJobData = null) {
   const solicitud = solicitudes.obtener(solicitudId);
   if (!solicitud) throw new Error(`Solicitud #${solicitudId} no encontrada`);
 
@@ -139,7 +139,16 @@ async function transicionar(solicitudId, nuevoEstado) {
   // Encolar siguiente paso (si no requiere supervisión)
   const siguienteCola = getSiguienteCola(nuevoEstado);
   if (siguienteCola) {
-    await agregarJob(siguienteCola, { solicitudId, contrato: solicitud.contrato });
+    const payload = {
+      solicitudId,
+      contrato: solicitud.contrato,
+      ...(extraJobData && typeof extraJobData === 'object' ? extraJobData : {})
+    };
+    const jobOpts = {};
+    if (payload.versionConcurrencia !== undefined && payload.versionConcurrencia !== null) {
+      jobOpts.jobId = `${siguienteCola}-${solicitudId}-v${payload.versionConcurrencia}`;
+    }
+    await agregarJob(siguienteCola, payload, jobOpts);
   }
 
   return config;

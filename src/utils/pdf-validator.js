@@ -1,15 +1,19 @@
 /**
  * ============================================
- * WF-03: Validación y Compresión de PDFs
+ * WF-03: Validación y Compresión NO Destructiva de PDFs
  * ============================================
- * Verifica el tamaño de cada PDF y comprime si excede 4 MB.
- *
- * USO: node pdf-validator.js --dir "./downloads" --contrato "2025-OPS-015"
+ * Garantías AGENT-01.5:
+ * - Preserva INMUTABLE el PDF original (nunca sobrescribe in-place).
+ * - Calcula SHA-256 del original y del derivado.
+ * - Escribe derivados exclusivamente en <dir>/_derived/<sha12>_<nivel>.pdf.
+ * - Verifica integridad (%PDF- magic bytes y tamaño <= límite).
+ * - Soporta inyección de compressorFn para pruebas deterministas.
  */
 
 const fs = require('fs');
 const path = require('path');
-const { execSync } = require('child_process');
+const crypto = require('crypto');
+const { execFileSync } = require('child_process');
 require('dotenv').config();
 
 const { workflowLogger } = require('./logger');
@@ -18,15 +22,57 @@ const log = workflowLogger('WF-03');
 const MAX_SIZE_MB = parseFloat(process.env.PDF_MAX_SIZE_MB || '4');
 const MAX_SIZE_BYTES = MAX_SIZE_MB * 1024 * 1024;
 const GHOSTSCRIPT_PATH = process.env.GHOSTSCRIPT_PATH || 'gs';
+const DERIVED_SUBDIR_NAME = '_derived';
+
+function computeFileSha256(filePath) {
+  const buf = fs.readFileSync(filePath);
+  return crypto.createHash('sha256').update(buf).digest('hex');
+}
+
+function hasValidPdfMagicBytes(filePath) {
+  try {
+    const fd = fs.openSync(filePath, 'r');
+    const header = Buffer.alloc(5);
+    const bytesRead = fs.readSync(fd, header, 0, 5, 0);
+    fs.closeSync(fd);
+    return bytesRead === 5 && header.toString('ascii') === '%PDF-';
+  } catch (_) {
+    return false;
+  }
+}
+
+function defaultGhostscriptCompressor({ inputPath, outputPath, calidad }) {
+  execFileSync(
+    GHOSTSCRIPT_PATH,
+    [
+      '-sDEVICE=pdfwrite',
+      '-dCompatibilityLevel=1.4',
+      `-dPDFSETTINGS=${calidad}`,
+      '-dNOPAUSE',
+      '-dBATCH',
+      '-dQUIET',
+      `-sOutputFile=${outputPath}`,
+      inputPath
+    ],
+    { timeout: 120000 }
+  );
+}
 
 /**
- * Valida y comprime PDFs si exceden el tamaño máximo.
+ * Valida integridad y comprime PDFs de forma NO destructiva si exceden el límite.
  *
- * @param {string[]} rutasPdf - Array de rutas a archivos PDF
- * @returns {Promise<Object>} Resultado de la validación
+ * @param {string[]} rutasPdf - Array de rutas a archivos PDF originales
+ * @param {Object} [options]
+ * @param {number} [options.maxSizeBytes]
+ * @param {Function} [options.compressorFn]
+ * @returns {Promise<Object>} Resultado con trazabilidad original -> derivado
  */
-async function validarYComprimirPDFs(rutasPdf) {
-  log.info(`Validando ${rutasPdf.length} archivos PDF (límite: ${MAX_SIZE_MB} MB)`);
+async function validarYComprimirPDFs(rutasPdf, options = {}) {
+  const maxSizeBytes = options.maxSizeBytes || MAX_SIZE_BYTES;
+  const maxSizeMB = maxSizeBytes / (1024 * 1024);
+  const compressorFn = options.compressorFn || defaultGhostscriptCompressor;
+
+  log.info(`Validando ${rutasPdf.length} archivos PDF (límite: ${maxSizeMB.toFixed(2)} MB)`);
 
   const resultados = [];
 
@@ -34,89 +80,125 @@ async function validarYComprimirPDFs(rutasPdf) {
     const nombreArchivo = path.basename(rutaPdf);
 
     if (!fs.existsSync(rutaPdf)) {
-      log.error(`Archivo no encontrado: ${rutaPdf}`);
+      log.error(`Archivo no encontrado: ${nombreArchivo}`);
       resultados.push({
         archivo: nombreArchivo,
+        rutaOriginal: rutaPdf,
+        rutaDerivado: null,
+        hashOriginal: null,
+        hashDerivado: null,
+        metodoTransformacion: 'NONE',
+        integridadDerivadoOk: false,
+        cumpleLimiteTamano: false,
+        comprimido: false,
         exito: false,
         error: 'Archivo no encontrado'
       });
       continue;
     }
 
-    const stats = fs.statSync(rutaPdf);
-    const tamanoMB = stats.size / (1024 * 1024);
-
-    log.info(`${nombreArchivo}: ${tamanoMB.toFixed(2)} MB`);
-
-    if (stats.size <= MAX_SIZE_BYTES) {
-      // Archivo dentro del límite
+    if (!hasValidPdfMagicBytes(rutaPdf)) {
+      log.error(`Integridad PDF inválida (magic bytes): ${nombreArchivo}`);
       resultados.push({
         archivo: nombreArchivo,
-        ruta: rutaPdf,
-        tamanoOriginalMB: tamanoMB.toFixed(2),
+        rutaOriginal: rutaPdf,
+        rutaDerivado: null,
+        hashOriginal: computeFileSha256(rutaPdf),
+        hashDerivado: null,
+        metodoTransformacion: 'NONE',
+        integridadDerivadoOk: false,
+        cumpleLimiteTamano: false,
         comprimido: false,
-        exito: true
+        exito: false,
+        error: 'Integridad PDF inválida (encabezado %PDF- ausente)'
       });
-      log.info(`✅ ${nombreArchivo} OK (${tamanoMB.toFixed(2)} MB)`);
       continue;
     }
 
-    // Archivo excede el límite — intentar comprimir
-    log.warn(`⚠️ ${nombreArchivo} excede ${MAX_SIZE_MB} MB (${tamanoMB.toFixed(2)} MB). Comprimiendo...`);
+    const stats = fs.statSync(rutaPdf);
+    const tamanoMB = stats.size / (1024 * 1024);
+    const hashOriginal = computeFileSha256(rutaPdf);
 
-    const rutaComprimido = rutaPdf.replace('.pdf', '_comprimido.pdf');
+    if (stats.size <= maxSizeBytes) {
+      resultados.push({
+        archivo: nombreArchivo,
+        ruta: rutaPdf,
+        rutaOriginal: rutaPdf,
+        rutaDerivado: rutaPdf,
+        hashOriginal,
+        hashDerivado: hashOriginal,
+        tamanoOriginalBytes: stats.size,
+        tamanoDerivadoBytes: stats.size,
+        tamanoOriginalMB: tamanoMB.toFixed(2),
+        metodoTransformacion: 'NONE',
+        integridadDerivadoOk: true,
+        cumpleLimiteTamano: true,
+        comprimido: false,
+        exito: true
+      });
+      continue;
+    }
 
-    // Intentar 3 niveles de compresión
+    // Excede límite: generar derivado en _derived/ SIN modificar el PDF original
+    log.warn(`Archivo excede ${maxSizeMB.toFixed(2)} MB (${tamanoMB.toFixed(2)} MB). Generando derivado no destructivo...`);
+
+    const derivedDir = path.join(path.dirname(rutaPdf), DERIVED_SUBDIR_NAME);
+    fs.mkdirSync(derivedDir, { recursive: true });
+
     const nivelesCompresion = [
-      { nombre: 'ebook', calidad: '/ebook' },
-      { nombre: 'screen', calidad: '/screen' },
-      { nombre: 'printer', calidad: '/printer' }
+      { nombre: 'ebook', calidad: '/ebook', metodo: 'GHOSTSCRIPT_EBOOK' },
+      { nombre: 'screen', calidad: '/screen', metodo: 'GHOSTSCRIPT_SCREEN' },
+      { nombre: 'printer', calidad: '/printer', metodo: 'GHOSTSCRIPT_PRINTER' }
     ];
 
     let comprimido = false;
 
     for (const nivel of nivelesCompresion) {
+      const rutaDerivado = path.join(derivedDir, `${hashOriginal.slice(0, 12)}_${nivel.nombre}.pdf`);
       try {
-        log.info(`Intentando compresión nivel "${nivel.nombre}"...`);
+        await compressorFn({
+          inputPath: rutaPdf,
+          outputPath: rutaDerivado,
+          calidad: nivel.calidad,
+          nivel: nivel.nombre
+        });
 
-        // Comando Ghostscript para compresión PDF
-        const cmd = `"${GHOSTSCRIPT_PATH}" -sDEVICE=pdfwrite -dCompatibilityLevel=1.4 ` +
-          `-dPDFSETTINGS=${nivel.calidad} -dNOPAUSE -dBATCH -dQUIET ` +
-          `-sOutputFile="${rutaComprimido}" "${rutaPdf}"`;
+        if (fs.existsSync(rutaDerivado)) {
+          const statsDerivado = fs.statSync(rutaDerivado);
+          const integridadOk = statsDerivado.size > 0 && hasValidPdfMagicBytes(rutaDerivado);
+          const cumpleLimite = statsDerivado.size <= maxSizeBytes;
 
-        execSync(cmd, { timeout: 120000 });
-
-        // Verificar tamaño del archivo comprimido
-        if (fs.existsSync(rutaComprimido)) {
-          const statsComprimido = fs.statSync(rutaComprimido);
-          const tamanoComprimidoMB = statsComprimido.size / (1024 * 1024);
-
-          if (statsComprimido.size <= MAX_SIZE_BYTES) {
-            // Reemplazar original con comprimido
-            fs.copyFileSync(rutaComprimido, rutaPdf);
-            fs.unlinkSync(rutaComprimido);
-
+          if (integridadOk && cumpleLimite) {
+            const hashDerivado = computeFileSha256(rutaDerivado);
             resultados.push({
               archivo: nombreArchivo,
-              ruta: rutaPdf,
+              ruta: rutaDerivado,
+              rutaOriginal: rutaPdf,
+              rutaDerivado,
+              hashOriginal,
+              hashDerivado,
+              tamanoOriginalBytes: stats.size,
+              tamanoDerivadoBytes: statsDerivado.size,
               tamanoOriginalMB: tamanoMB.toFixed(2),
-              tamanoComprimidoMB: tamanoComprimidoMB.toFixed(2),
+              tamanoComprimidoMB: (statsDerivado.size / (1024 * 1024)).toFixed(2),
               nivelCompresion: nivel.nombre,
+              metodoTransformacion: nivel.metodo,
+              integridadDerivadoOk: true,
+              cumpleLimiteTamano: true,
               comprimido: true,
               exito: true
             });
-
-            log.info(`✅ ${nombreArchivo} comprimido: ${tamanoMB.toFixed(2)} MB → ${tamanoComprimidoMB.toFixed(2)} MB`);
             comprimido = true;
             break;
           } else {
-            log.warn(`Nivel "${nivel.nombre}": ${tamanoComprimidoMB.toFixed(2)} MB (aún > ${MAX_SIZE_MB} MB)`);
-            fs.unlinkSync(rutaComprimido);
+            fs.unlinkSync(rutaDerivado);
           }
         }
       } catch (error) {
         log.error(`Error en compresión nivel "${nivel.nombre}": ${error.message}`);
-        if (fs.existsSync(rutaComprimido)) fs.unlinkSync(rutaComprimido);
+        if (fs.existsSync(rutaDerivado)) {
+          try { fs.unlinkSync(rutaDerivado); } catch (_) {}
+        }
       }
     }
 
@@ -124,20 +206,23 @@ async function validarYComprimirPDFs(rutasPdf) {
       resultados.push({
         archivo: nombreArchivo,
         ruta: rutaPdf,
+        rutaOriginal: rutaPdf,
+        rutaDerivado: null,
+        hashOriginal,
+        hashDerivado: null,
+        tamanoOriginalBytes: stats.size,
+        tamanoDerivadoBytes: 0,
         tamanoOriginalMB: tamanoMB.toFixed(2),
+        metodoTransformacion: 'FAILED_COMPRESSION',
+        integridadDerivadoOk: false,
+        cumpleLimiteTamano: false,
         comprimido: false,
         exito: false,
-        error: `No se pudo comprimir por debajo de ${MAX_SIZE_MB} MB. Requiere re-escaneo manual.`
+        error: `No se pudo generar derivado válido por debajo de ${maxSizeMB.toFixed(2)} MB. Requiere re-escaneo manual.`
       });
-
-      log.error(
-        `❌ ${nombreArchivo} no pudo comprimirse. ` +
-        `Se requiere que el supervisor re-escanee el documento a menor resolución.`
-      );
     }
   }
 
-  // Resumen
   const exitosos = resultados.filter(r => r.exito).length;
   const fallidos = resultados.filter(r => !r.exito);
 
@@ -150,41 +235,15 @@ async function validarYComprimirPDFs(rutasPdf) {
     requiereIntervencion: fallidos.length > 0,
     archivosFallidos: fallidos.map(f => ({
       archivo: f.archivo,
+      hashOriginal: f.hashOriginal,
       motivo: f.error
     }))
   };
 }
 
-// --- Ejecución directa desde CLI ---
-if (require.main === module) {
-  const args = process.argv.slice(2);
-  const dirIdx = args.indexOf('--dir');
-  const contratoIdx = args.indexOf('--contrato');
-
-  if (dirIdx === -1 || contratoIdx === -1) {
-    console.error('Uso: node pdf-validator.js --dir "./downloads" --contrato "CODIGO"');
-    process.exit(1);
-  }
-
-  const dir = args[dirIdx + 1];
-  const contrato = args[contratoIdx + 1];
-
-  const archivos = [
-    path.join(dir, `${contrato}_Supervisor.pdf`),
-    path.join(dir, `${contrato}_Contratista.pdf`),
-    path.join(dir, `${contrato}_Pago.pdf`)
-  ];
-
-  validarYComprimirPDFs(archivos)
-    .then(result => {
-      console.log('\n=== Resultado ===');
-      console.log(JSON.stringify(result, null, 2));
-      process.exit(result.exito ? 0 : 1);
-    })
-    .catch(err => {
-      console.error('Error:', err.message);
-      process.exit(1);
-    });
-}
-
-module.exports = { validarYComprimirPDFs };
+module.exports = {
+  validarYComprimirPDFs,
+  computeFileSha256,
+  hasValidPdfMagicBytes,
+  DERIVED_SUBDIR_NAME
+};
