@@ -14,8 +14,8 @@ const ESTADOS = {
   pendiente_aprobacion: {
     fase: 'recepcion',
     progreso: 5,
-    descripcion: 'Esperando aprobación del supervisor',
-    transiciones: ['aprobado', 'rechazado'],
+    descripcion: 'Esperando aprobación o análisis documental',
+    transiciones: ['aprobado', 'descarga_completada', 'validando_pdfs', 'rechazado'],
     requiereSupervision: true,
     puntoControl: 'aprobacion_solicitud'
   },
@@ -24,49 +24,49 @@ const ESTADOS = {
     progreso: 10,
     campoFecha: 'fecha_aprobacion',
     descripcion: 'Solicitud aprobada, iniciando descarga',
-    transiciones: ['descargando_secop'],
+    transiciones: ['descargando_secop', 'validando_pdfs', 'integracion_deshabilitada'],
     siguienteCola: 'secop-download'
   },
   descargando_secop: {
     fase: 'descarga',
     progreso: 20,
     descripcion: 'Descargando documentos de SECOP II',
-    transiciones: ['descarga_completada', 'error']
+    transiciones: ['descarga_completada', 'integracion_deshabilitada', 'error']
   },
   descarga_completada: {
     fase: 'validacion',
     progreso: 35,
     campoFecha: 'fecha_descarga_secop',
-    descripcion: 'Documentos descargados, validando PDFs',
+    descripcion: 'Documentos disponibles, iniciando análisis documental',
     transiciones: ['validando_pdfs'],
     siguienteCola: 'pdf-validation'
   },
   validando_pdfs: {
     fase: 'validacion',
     progreso: 40,
-    descripcion: 'Validando tamaño de archivos PDF',
+    descripcion: 'Ejecutando validación física y análisis documental V2',
     transiciones: ['pdfs_validados', 'requiere_reescaneo', 'requiere_correccion_documentos', 'error']
   },
   requiere_reescaneo: {
     fase: 'validacion',
     progreso: 40,
-    descripcion: 'PDFs exceden límite. Requiere re-escaneo manual',
-    transiciones: ['validando_pdfs'],
+    descripcion: 'PDFs inválidos o exceden límite. Requiere ajuste manual',
+    transiciones: ['validando_pdfs', 'descarga_completada', 'pendiente_aprobacion', 'rechazado'],
     requiereIntervencion: true
   },
   pdfs_validados: {
     fase: 'carga_sia',
     progreso: 50,
     campoFecha: 'fecha_validacion_pdf',
-    descripcion: 'PDFs validados, cargando en SIA Observa',
-    transiciones: ['cargando_sia'],
+    descripcion: 'Expediente apto técnicamente — pendiente autorización/carga SIA',
+    transiciones: ['cargando_sia', 'validando_pdfs', 'requiere_correccion_documentos', 'integracion_deshabilitada'],
     siguienteCola: 'sia-upload'
   },
   cargando_sia: {
     fase: 'carga_sia',
     progreso: 55,
     descripcion: 'Cargando documentos en SIA Observa',
-    transiciones: ['carga_completada', 'requiere_correccion_documentos', 'error']
+    transiciones: ['carga_completada', 'requiere_correccion_documentos', 'integracion_deshabilitada', 'error']
   },
   carga_completada: {
     fase: 'verificacion_carga',
@@ -143,26 +143,35 @@ const ESTADOS = {
   },
   error: {
     fase: 'error',
-    progreso: -1,
-    descripcion: 'Error en el proceso',
-    transiciones: ['pendiente_aprobacion', 'aprobado', 'descargando_secop'] // Permite reiniciar desde cualquier punto
+    progreso: 0,
+    descripcion: 'Error técnico en el proceso',
+    transiciones: ['pendiente_aprobacion', 'aprobado', 'descargando_secop', 'descarga_completada', 'validando_pdfs', 'cargando_sia', 'extrayendo_datos']
   },
   rechazado: {
     fase: 'rechazado',
     progreso: 0,
     descripcion: 'Solicitud rechazada'
   },
+  integracion_deshabilitada: {
+    fase: 'descarga',
+    progreso: 35,
+    descripcion: 'Integración externa deshabilitada por configuración (modo aislado)',
+    transiciones: ['pendiente_aprobacion', 'aprobado', 'descarga_completada', 'validando_pdfs', 'pdfs_validados', 'cargando_sia', 'rechazado'],
+    requiereIntervencion: true
+  },
   requiere_correccion_documentos: {
-    fase: 'rechazado',
-    progreso: 0,
-    descripcion: 'Documentos faltantes o incompletos en SECOP II / SIA',
-    transiciones: ['pendiente_aprobacion', 'aprobado', 'rechazado']
+    fase: 'validacion',
+    progreso: 45,
+    descripcion: 'Bloqueo documental: faltantes, conflictos o autorización pendiente',
+    transiciones: ['pendiente_aprobacion', 'aprobado', 'descarga_completada', 'validando_pdfs', 'pdfs_validados', 'cargando_sia', 'rechazado'],
+    requiereIntervencion: true
   },
   pago_no_cargado: {
-    fase: 'rechazado',
-    progreso: 0,
+    fase: 'validacion',
+    progreso: 45,
     descripcion: 'El pago solicitado no tiene soportes cargados en SIA Observa',
-    transiciones: ['pendiente_aprobacion', 'aprobado', 'rechazado']
+    transiciones: ['pendiente_aprobacion', 'aprobado', 'descarga_completada', 'validando_pdfs', 'rechazado'],
+    requiereIntervencion: true
   }
 };
 
@@ -209,8 +218,8 @@ function getPuntoControl(estado) {
  */
 const FASES = [
   { id: 'recepcion', nombre: 'Recepción', icono: '📧', orden: 1 },
-  { id: 'descarga', nombre: 'Descarga SECOP', icono: '⬇️', orden: 2 },
-  { id: 'validacion', nombre: 'Validación PDF', icono: '📄', orden: 3 },
+  { id: 'descarga', nombre: 'Origen Docs', icono: '⬇️', orden: 2 },
+  { id: 'validacion', nombre: 'Análisis Documental', icono: '🧠', orden: 3 },
   { id: 'carga_sia', nombre: 'Carga SIA', icono: '⬆️', orden: 4 },
   { id: 'verificacion_carga', nombre: 'Verificación', icono: '🔍', orden: 5 },
   { id: 'extraccion', nombre: 'Extracción IA', icono: '🤖', orden: 6 },

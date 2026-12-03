@@ -13,7 +13,9 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
-const { execFileSync } = require('child_process');
+const { execFile } = require('child_process');
+const { promisify } = require('util');
+const execFileAsync = promisify(execFile);
 require('dotenv').config();
 
 const { workflowLogger } = require('./logger');
@@ -41,8 +43,8 @@ function hasValidPdfMagicBytes(filePath) {
   }
 }
 
-function defaultGhostscriptCompressor({ inputPath, outputPath, calidad }) {
-  execFileSync(
+async function defaultGhostscriptCompressor({ inputPath, outputPath, calidad }) {
+  await execFileAsync(
     GHOSTSCRIPT_PATH,
     [
       '-sDEVICE=pdfwrite',
@@ -156,12 +158,20 @@ async function validarYComprimirPDFs(rutasPdf, options = {}) {
     for (const nivel of nivelesCompresion) {
       const rutaDerivado = path.join(derivedDir, `${hashOriginal.slice(0, 12)}_${nivel.nombre}.pdf`);
       try {
-        await compressorFn({
-          inputPath: rutaPdf,
-          outputPath: rutaDerivado,
-          calidad: nivel.calidad,
-          nivel: nivel.nombre
-        });
+        // Reutilización determinista: si el derivado ya existe con %PDF- válido y tamaño <= límite, no recomprimir
+        const alreadyValidDerived = fs.existsSync(rutaDerivado)
+          && fs.statSync(rutaDerivado).size > 0
+          && fs.statSync(rutaDerivado).size <= maxSizeBytes
+          && hasValidPdfMagicBytes(rutaDerivado);
+
+        if (!alreadyValidDerived) {
+          await compressorFn({
+            inputPath: rutaPdf,
+            outputPath: rutaDerivado,
+            calidad: nivel.calidad,
+            nivel: nivel.nombre
+          });
+        }
 
         if (fs.existsSync(rutaDerivado)) {
           const statsDerivado = fs.statSync(rutaDerivado);

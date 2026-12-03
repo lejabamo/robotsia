@@ -109,7 +109,33 @@ async function procesarCargaSIA(job, deps = {}) {
     };
   }
 
-  // 4. Guarda verificable de aislamiento externo (impide llamadas reales a SIA Observa en pruebas/aislamiento)
+  // 4. Guarda verificable de aislamiento externo (impide llamadas reales a SIA Observa y evita reintentos infinitos)
+  if (!uploadsAdapter && process.env.BLOCK_EXTERNAL_INTEGRATIONS === 'true') {
+    auditoriaRepo.registrar(
+      solicitudId,
+      'CARGA_SIA',
+      'INTEGRACION_DESHABILITADA',
+      `Expediente ${gate.expedienteId} (v${gate.versionConcurrencia}) autorizado por ${gate.autorizacion?.responsable || 'supervisor'}, pero la carga externa en SIA Observa está deshabilitada por configuración (BLOCK_EXTERNAL_INTEGRATIONS=true).`,
+      'warn',
+      null,
+      {
+        expedienteId: gate.expedienteId,
+        versionConcurrencia: gate.versionConcurrencia,
+        motivo: 'EXTERNAL_INTEGRATION_DISABLED:SIA_OBSERVA'
+      }
+    );
+    await transicionarFn(solicitudId, 'integracion_deshabilitada');
+    return {
+      exito: false,
+      bloqueado: true,
+      integracionDeshabilitada: true,
+      estadoOperacional: 'INTEGRACION_EXTERNA_DESHABILITADA',
+      expedienteId: gate.expedienteId,
+      versionConcurrencia: gate.versionConcurrencia,
+      motivosBloqueo: ['EXTERNAL_INTEGRATION_DISABLED:SIA_OBSERVA']
+    };
+  }
+
   assertExternalAccessPolicy('SIA_OBSERVA', { injectedAdapter: uploadsAdapter });
   const uploadFn = uploadsAdapter || cargarDocumentosSIA;
 

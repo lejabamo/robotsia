@@ -493,6 +493,65 @@
     .badge-active { background: var(--gov-blue-soft); color: var(--gov-blue-dark); border: 1px solid var(--gov-blue-border); }
     .badge-done { background: var(--success-dim); color: var(--success); border: 1px solid #bbf7d0; }
     .badge-error { background: var(--danger-dim); color: var(--danger); border: 1px solid #fecaca; }
+    .badge-disabled { background: #f3e8ff; color: #6b21a8; border: 1px solid #d8b4fe; }
+
+    /* ====== EXPEDIENTE INTERACTIVO V2 (RC1) ====== */
+    .topbar-actions { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+    .runtime-pill {
+      display: inline-flex; align-items: center; gap: 6px;
+      padding: 6px 12px; border-radius: 999px; font-size: 0.82rem; font-weight: 700;
+      background: #f3e8ff; color: #6b21a8; border: 1px solid #d8b4fe;
+    }
+    .exp-header {
+      background: #ffffff; border: 1px solid var(--border); border-top: 4px solid var(--gov-blue);
+      border-radius: var(--radius); padding: 1.5rem; margin-bottom: 1.5rem; box-shadow: var(--shadow-sm);
+    }
+    .exp-action-bar {
+      display: flex; flex-wrap: wrap; gap: 10px; align-items: center;
+      margin-top: 1.1rem; padding-top: 1.1rem; border-top: 1px solid var(--border);
+    }
+    .exp-tabs {
+      display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 1.25rem;
+      border-bottom: 2px solid var(--border); padding-bottom: 0.75rem;
+    }
+    .exp-tab {
+      padding: 9px 16px; border-radius: var(--radius-sm); font-size: 0.92rem; font-weight: 700;
+      border: 1px solid var(--border-2); background: #ffffff; color: var(--text-2);
+      cursor: pointer; transition: var(--transition); font-family: inherit;
+    }
+    .exp-tab:hover { background: var(--gov-blue-soft); color: var(--gov-blue-dark); border-color: var(--gov-blue-border); }
+    .exp-tab.active { background: var(--gov-blue); color: #ffffff; border-color: var(--gov-blue); }
+    .exp-alert-box {
+      border-radius: var(--radius); padding: 1.1rem 1.25rem; margin-bottom: 1.25rem;
+      border: 1px solid var(--cauca-orange-border); background: var(--cauca-orange-soft); color: var(--text-0);
+    }
+    .exp-alert-box.ok { border-color: #bbf7d0; background: var(--success-dim); color: #14532d; }
+    .exp-alert-box.disabled { border-color: #d8b4fe; background: #faf5ff; color: #581c87; }
+    .conflict-card {
+      background: #ffffff; border: 1.5px solid var(--cauca-orange-border); border-left: 5px solid var(--cauca-orange);
+      border-radius: var(--radius); padding: 1.25rem; margin-bottom: 1.25rem; box-shadow: var(--shadow-sm);
+    }
+    .compare-grid {
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+      gap: 1rem; margin-top: 1rem;
+    }
+    .version-card {
+      background: var(--bg-3); border: 1.5px solid var(--border-2); border-radius: var(--radius-sm);
+      padding: 1rem; display: flex; flex-direction: column; gap: 8px;
+    }
+    .version-card.selected { border-color: var(--success-solid); background: var(--success-dim); }
+    .evidence-chip {
+      display: inline-block; background: #ffffff; border: 1px solid var(--border-2);
+      border-radius: 6px; padding: 3px 8px; font-size: 0.78rem; color: var(--text-2); margin: 2px 4px 2px 0;
+    }
+    .modal.modal-wide { max-width: 960px; }
+    .modal.modal-pdf { max-width: 1120px; width: 95vw; height: 90vh; display: flex; flex-direction: column; padding: 1.5rem; }
+    .pdf-frame { flex: 1; width: 100%; border: 1px solid var(--border); border-radius: var(--radius-sm); background: #525659; min-height: 68vh; }
+    .btn:disabled { opacity: 0.55; cursor: not-allowed; box-shadow: none !important; }
+    .dropzone-box {
+      border: 2px dashed var(--gov-blue-border); border-radius: var(--radius-sm);
+      background: var(--gov-blue-soft); padding: 1rem; text-align: center;
+    }
 
     /* ====== PROGRESS BAR ====== */
     .progress-bar {
@@ -854,7 +913,7 @@
       <div class="sidebar-brand">
         <div class="brand-kicker">Gobernación del Cauca</div>
         <h1>Secretaría de Educación y Cultura</h1>
-        <small>SIA Observa · Agente v2.0</small>
+        <small>SIA Observa · RobotSIA 2.1 RC1</small>
       </div>
       <nav class="sidebar-nav">
         <div class="nav-item active" onclick="navigate('dashboard', this)">
@@ -887,6 +946,10 @@
     <main class="main">
       <div class="topbar">
         <h2 id="pageTitle">Dashboard General</h2>
+        <div class="topbar-actions" id="topbarActions">
+          <span id="runtimeModePill" class="runtime-pill" style="display:none">🔒 Integraciones externas bloqueadas</span>
+          <button id="btnNuevaSolicitud" class="btn btn-primary" onclick="abrirModalNuevaSolicitud()" style="display:none">➕ Nueva Solicitud</button>
+        </div>
       </div>
       <div class="content" id="contentArea">
         <!-- Content loaded dynamically -->

@@ -60,7 +60,9 @@ function crearWorker(queueName, processor, concurrency = 1) {
   }, {
     connection,
     concurrency,
-    limiter: { max: 5, duration: 60000 } // Max 5 jobs por minuto
+    lockDuration: 180000,
+    stalledInterval: 60000,
+    limiter: { max: 10, duration: 60000 }
   });
 
   worker.on('completed', (job) => {

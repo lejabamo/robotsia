@@ -51,6 +51,83 @@ function validatePathWithinRoot(targetPath, allowedRootDir) {
     return resolvedTarget;
 }
 
+function sanitizePathSegment(raw) {
+    return String(raw || '')
+        .trim()
+        .replace(/[^A-Za-z0-9._-]/g, '_')
+        .replace(/\.{2,}/g, '_')
+        .slice(0, 80);
+}
+
+/**
+ * Resuelve la carpeta física aislada por solicitud, contrato y cuenta:
+ * `<downloadsRoot>/sol_<solicitudId>_<safeContrato>_c<cuenta>`.
+ * Si `fallbackLegacy` es true y la carpeta aislada no tiene PDFs pero existe
+ * `<downloadsRoot>/<safeContrato>`, permite lectura retrocompatible.
+ */
+function resolveSolicitudDownloadDir({
+    downloadsRoot,
+    solicitudId,
+    contrato,
+    numeroCuentaSolicitada = null,
+    createIfMissing = false,
+    fallbackLegacy = true
+}) {
+    if (!downloadsRoot) {
+        throw new Error('INVALID_DOWNLOADS_ROOT');
+    }
+    const safeContrato = sanitizePathSegment(contrato);
+    if (!safeContrato) {
+        throw new Error('INVALID_CONTRACT_CODE_FOR_STORAGE');
+    }
+    const cuentaNum = parseCuentaSolicitada(numeroCuentaSolicitada);
+    const cuentaTag = cuentaNum !== null ? `c${cuentaNum}` : 'cglobal';
+    const isolatedFolderName = `sol_${sanitizePathSegment(String(solicitudId))}_${safeContrato}_${cuentaTag}`;
+    const isolatedDir = validatePathWithinRoot(path.join(downloadsRoot, isolatedFolderName), downloadsRoot);
+
+    if (createIfMissing) {
+        fs.mkdirSync(isolatedDir, { recursive: true });
+        return isolatedDir;
+    }
+
+    const hasPdfs = (dir) => {
+        if (!fs.existsSync(dir)) return false;
+        return fs.readdirSync(dir, { withFileTypes: true })
+            .some(e => e.isFile() && e.name.toLowerCase().endsWith('.pdf'));
+    };
+
+    if (hasPdfs(isolatedDir)) {
+        return isolatedDir;
+    }
+
+    if (fallbackLegacy) {
+        const legacyDir = validatePathWithinRoot(path.join(downloadsRoot, safeContrato), downloadsRoot);
+        if (fs.existsSync(legacyDir)) {
+            return legacyDir;
+        }
+    }
+
+    return isolatedDir;
+}
+
+function listSolicitudLocalPdfs(downloadDir) {
+    if (!downloadDir || !fs.existsSync(downloadDir)) return [];
+    return fs.readdirSync(downloadDir, { withFileTypes: true })
+        .filter(e => e.isFile() && e.name.toLowerCase().endsWith('.pdf'))
+        .map(e => {
+            const fullPath = path.join(downloadDir, e.name);
+            const st = fs.statSync(fullPath);
+            return {
+                nombreArchivo: e.name,
+                ruta: fullPath,
+                tamanoBytes: st.size,
+                hashFisico: computeFileSha256(fullPath),
+                modificadoEn: st.mtime.toISOString()
+            };
+        })
+        .sort((a, b) => a.nombreArchivo.localeCompare(b.nombreArchivo));
+}
+
 function parseCuentaSolicitada(rawCuenta) {
     if (typeof rawCuenta === 'number' && Number.isInteger(rawCuenta) && rawCuenta >= 1) {
         return rawCuenta;
@@ -275,7 +352,7 @@ async function evaluarGateCargaSia({
         for (const reqSlot of SIA_REQUIRED_UPLOAD_SLOTS) {
             const slotKey = `${reqSlot.tipo}::${cuentaKey}`;
             const slotInfo = snap.seleccionActivaPorSlot?.[slotKey];
-            if (!slotInfo || (slotInfo.estadoSlot !== 'PERTINENT_OK' && slotInfo.estadoSlot !== 'COMPLEMENTARY_PAYMENTS_OK') || !slotInfo.activo) {
+            if (!slotInfo || (slotInfo.estadoSlot !== 'PERTINENT_OK' && slotInfo.estadoSlot !== 'COMPLEMENTARY_PAYMENTS_OK' && slotInfo.estadoSlot !== 'HUMAN_RESOLVED_OK') || !slotInfo.activo) {
                 motivos.push(`MISSING_OR_BLOCKED_SIA_SLOT:${slotKey}`);
                 continue;
             }
@@ -484,6 +561,9 @@ module.exports = {
     mapConsolidatedV2ToLegacyV1,
     createSharedRepositoryFromDatabaseModule,
     validatePathWithinRoot,
+    sanitizePathSegment,
+    resolveSolicitudDownloadDir,
+    listSolicitudLocalPdfs,
     computeFileSha256,
     parseCuentaSolicitada,
     assertExternalAccessPolicy,

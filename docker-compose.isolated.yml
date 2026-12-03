@@ -64,6 +64,7 @@ services:
     volumes:
       - iso_app_storage:/storage
       - ./templates:/app/templates:ro
+      - iso_worker_downloads:/app/downloads
     depends_on:
       redis:
         condition: service_healthy

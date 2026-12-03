@@ -138,19 +138,24 @@ function initDatabase() {
     CREATE INDEX IF NOT EXISTS idx_jobs_queue ON jobs(queue_name);
   `);
 
-  // Crear usuario admin por defecto si no existe
-  const adminExists = db.prepare('SELECT id FROM usuarios WHERE email = ?').get('admin@sia.local');
-  if (!adminExists) {
-    const hash = bcrypt.hashSync('admin123', 10);
-    db.prepare(`
-      INSERT INTO usuarios (nombre, email, password_hash, rol) VALUES (?, ?, ?, 'admin')
-    `).run('Administrador', 'admin@sia.local', hash);
-    log.info('Usuario admin creado (admin@sia.local / admin123)');
+  // Crear usuario admin por defecto ÚNICAMENTE fuera de producción (jamás en despliegue institucional)
+  if (process.env.NODE_ENV !== 'production') {
+    const adminExists = db.prepare('SELECT id FROM usuarios WHERE email = ?').get('admin@sia.local');
+    if (!adminExists) {
+      const hash = bcrypt.hashSync('admin123', 10);
+      db.prepare(`
+        INSERT INTO usuarios (nombre, email, password_hash, rol) VALUES (?, ?, ?, 'admin')
+      `).run('Administrador', 'admin@sia.local', hash);
+      log.info('Usuario admin de entorno aislado creado (admin@sia.local)');
+    }
+  } else {
+    log.info('Modo producción: las credenciales de prueba por defecto están deshabilitadas');
   }
 
-  // Migración: agregar columnas cedula_nit y codigo_proceso si no existen
+  // Migración: agregar columnas cedula_nit, codigo_proceso y origen_documental si no existen
   try { db.exec("ALTER TABLE solicitudes ADD COLUMN cedula_nit TEXT"); } catch (e) {}
   try { db.exec("ALTER TABLE solicitudes ADD COLUMN codigo_proceso TEXT"); } catch (e) {}
+  try { db.exec("ALTER TABLE solicitudes ADD COLUMN origen_documental TEXT DEFAULT 'SECOP'"); } catch (e) {}
 
   // Migración aditiva V2 unificada (AGENT-01.4 / AGENT-01.5 — única fuente de verdad documental)
   const { SqliteExpedienteRepository } = require('../v2/infrastructure/persistence/SqliteExpedienteRepository');
@@ -168,12 +173,26 @@ function getDb() {
 // --- Solicitudes ---
 const solicitudes = {
   crear(data) {
+    const origenDocumental = String(data.origenDocumental || 'SECOP').toUpperCase() === 'MANUAL' ? 'MANUAL' : 'SECOP';
     const stmt = getDb().prepare(`
-      INSERT INTO solicitudes (contrato, contratista, correo_solicitante, numero_pago, numero_acta, datos_correo_json)
-      VALUES (?, ?, ?, ?, ?, ?)
+      INSERT INTO solicitudes (contrato, contratista, correo_solicitante, numero_pago, numero_acta, origen_documental, datos_correo_json)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
     `);
-    const r = stmt.run(data.contrato, data.contratista, data.correo, data.numeroPago, data.numeroActa, JSON.stringify(data));
-    auditoria.registrar(r.lastInsertRowid, 'RECEPCION', 'SOLICITUD_CREADA', `Contrato: ${data.contrato}`);
+    const r = stmt.run(
+      data.contrato,
+      data.contratista,
+      data.correo || null,
+      data.numeroPago || null,
+      data.numeroActa || null,
+      origenDocumental,
+      JSON.stringify({ ...data, origenDocumental })
+    );
+    auditoria.registrar(
+      r.lastInsertRowid,
+      'RECEPCION',
+      'SOLICITUD_CREADA',
+      `Contrato: ${data.contrato} · Cuenta: ${data.numeroPago || '-'} · Origen: ${origenDocumental}`
+    );
     return r.lastInsertRowid;
   },
 
@@ -279,6 +298,11 @@ const usuarios = {
   },
 
   verificarPassword(email, password) {
+    // Impedir uso de credenciales de prueba en despliegue institucional (producción)
+    if (process.env.NODE_ENV === 'production' && email === 'admin@sia.local' && password === 'admin123') {
+      log.warn('Intento bloqueado de autenticación con credenciales de prueba en producción');
+      return null;
+    }
     const user = usuarios.porEmail(email);
     if (!user) return null;
     if (!bcrypt.compareSync(password, user.password_hash)) return null;

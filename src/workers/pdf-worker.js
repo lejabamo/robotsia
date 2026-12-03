@@ -16,6 +16,7 @@ const {
   analizarExpedienteDesdeDirectorio,
   createSharedRepositoryFromDatabaseModule,
   validatePathWithinRoot,
+  resolveSolicitudDownloadDir,
   parseCuentaSolicitada,
   OPERATIONAL_STATUS
 } = require('../v2/infrastructure/bridge/DocumentBrainBridge');
@@ -27,7 +28,19 @@ async function procesarValidacionPdf(job, deps = {}) {
   const transicionarFn = deps.transicionar || queueManager.transicionar;
   const validarPdfsFn = deps.validarYComprimirPDFs || validarYComprimirPDFs;
   const downloadsRoot = deps.downloadsRoot || path.resolve(__dirname, '../../downloads');
-  const downloadDir = deps.downloadDir || path.join(downloadsRoot, String(contrato));
+  const solicitudPre = solicitudesRepo.obtener(solicitudId);
+  const numeroCuentaPre = parseCuentaSolicitada(
+    job.data.numeroCuentaSolicitada ?? solicitudPre?.numero_pago ?? null
+  );
+  const downloadDir = deps.downloadDir
+    || job.data.downloadDir
+    || resolveSolicitudDownloadDir({
+      downloadsRoot,
+      solicitudId,
+      contrato: contrato || solicitudPre?.contrato,
+      numeroCuentaSolicitada: numeroCuentaPre,
+      fallbackLegacy: true
+    });
 
   await transicionarFn(solicitudId, 'validando_pdfs');
 
@@ -151,13 +164,19 @@ async function procesarValidacionPdf(job, deps = {}) {
     { expedienteId: brainResult.expedienteId, versionConcurrencia: brainResult.versionConcurrencia }
   );
 
-  await transicionarFn(solicitudId, 'pdfs_validados', {
+  const nextTransitionOpts = job.data.detenerTrasAnalisis ? { skipNextQueue: true } : undefined;
+  const transitionPayload = {
     expedienteId: brainResult.expedienteId,
     numeroCuentaSolicitada: brainResult.numeroCuentaSolicitada,
     inventarioVersion: brainResult.inventarioVersion,
     versionConcurrencia: brainResult.versionConcurrencia,
     snapshotHash: brainResult.snapshotHash
-  });
+  };
+  if (nextTransitionOpts) {
+    await transicionarFn(solicitudId, 'pdfs_validados', transitionPayload, nextTransitionOpts);
+  } else {
+    await transicionarFn(solicitudId, 'pdfs_validados', transitionPayload);
+  }
 
   return {
     exito: true,

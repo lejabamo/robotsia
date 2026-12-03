@@ -55,15 +55,46 @@ function initQueues(socketIo) {
     // Crear event listener
     queueEvents[name] = new QueueEvents(name, { connection });
 
-    // Escuchar eventos para emitir al dashboard
+    // Escuchar eventos para emitir al dashboard (incluyendo cambios de estado generados en sia-workers)
+    const syncSolicitudFromJob = async (jobId, eventType, extra = {}) => {
+      try {
+        const job = await queues[name].getJob(jobId);
+        const solId = job?.data?.solicitudId;
+        if (solId) {
+          const s = solicitudes.obtener(solId);
+          if (s) {
+            const cfg = getEstadoConfig(s.estado);
+            emitirEvento('solicitud:updated', {
+              solicitudId: s.id,
+              estadoNuevo: s.estado,
+              fase: s.fase_actual,
+              progreso: s.progreso,
+              descripcion: cfg?.descripcion || s.estado,
+              queue: name,
+              eventType,
+              ...extra
+            });
+          }
+        }
+      } catch (_e) {
+        // No interrumpir el listener de eventos
+      }
+    };
+
+    queueEvents[name].on('active', ({ jobId }) => {
+      syncSolicitudFromJob(jobId, 'active');
+    });
+
     queueEvents[name].on('completed', ({ jobId, returnvalue }) => {
       log.info(`✅ Job completado [${name}]: ${jobId}`);
       emitirEvento('job:completed', { queue: name, jobId, result: returnvalue });
+      syncSolicitudFromJob(jobId, 'completed');
     });
 
     queueEvents[name].on('failed', ({ jobId, failedReason }) => {
       log.error(`❌ Job fallido [${name}]: ${jobId} — ${failedReason}`);
       emitirEvento('job:failed', { queue: name, jobId, error: failedReason });
+      syncSolicitudFromJob(jobId, 'failed', { error: failedReason });
     });
 
     queueEvents[name].on('progress', ({ jobId, data }) => {
@@ -97,14 +128,14 @@ async function agregarJob(queueName, data, options = {}) {
 /**
  * Transiciona el estado de una solicitud y encola el siguiente paso.
  */
-async function transicionar(solicitudId, nuevoEstado, extraJobData = null) {
+async function transicionar(solicitudId, nuevoEstado, extraJobData = null, options = {}) {
   const solicitud = solicitudes.obtener(solicitudId);
   if (!solicitud) throw new Error(`Solicitud #${solicitudId} no encontrada`);
 
   const estadoActual = solicitud.estado;
 
   if (estadoActual === nuevoEstado) {
-    return; // Ignorar transición si ya está en el estado solicitado (útil en retries automáticos)
+    return getEstadoConfig(nuevoEstado); // Ignorar transición si ya está en el estado solicitado (idempotente)
   }
 
   if (estadoActual !== 'error' && !puedeTransicionar(estadoActual, nuevoEstado)) {
@@ -136,8 +167,8 @@ async function transicionar(solicitudId, nuevoEstado, extraJobData = null) {
     descripcion: config.descripcion
   });
 
-  // Encolar siguiente paso (si no requiere supervisión)
-  const siguienteCola = getSiguienteCola(nuevoEstado);
+  // Encolar siguiente paso (salvo que options.skipNextQueue indique pausa controlada)
+  const siguienteCola = options?.skipNextQueue ? null : getSiguienteCola(nuevoEstado);
   if (siguienteCola) {
     const payload = {
       solicitudId,

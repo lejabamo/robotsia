@@ -18,11 +18,15 @@ const config = require('./config/env');
 const { initDatabase, getDb } = require('./config/database');
 const { testRedisConnection } = require('./config/redis');
 const { initQueues, getEstadoColas } = require('./queues/queue-manager');
-const { auth, generarToken } = require('./api/middleware/auth');
+const { auth, generarToken, requiereRol } = require('./api/middleware/auth');
 const { workflowLogger } = require('./utils/logger');
 const { FASES } = require('./queues/state-machine');
 const { generarCertificado, validarRequisitosDocumentos } = require('./certificate/generate');
 const { enviarCorreo } = require('./services/email-service');
+const database = require('./config/database');
+const queueManager = require('./queues/queue-manager');
+const { createExpedienteRouter } = require('./api/routes/expediente-routes');
+const { createSharedRepositoryFromDatabaseModule, parseCuentaSolicitada } = require('./v2/infrastructure/bridge/DocumentBrainBridge');
 
 const log = workflowLogger('SERVER');
 
@@ -46,7 +50,7 @@ app.use(express.urlencoded({ extended: true }));
 // Rate limiting
 app.use('/api/', rateLimit({
   windowMs: 15 * 60 * 1000,
-  max: 200,
+  max: 1000,
   message: { error: 'Demasiadas solicitudes, intente más tarde' }
 }));
 
@@ -87,12 +91,66 @@ app.get('/api/auth/me', auth, (req, res) => {
 const { solicitudes, auditoria, supervisiones } = require('./config/database');
 const { transicionar, agregarJob } = require('./queues/queue-manager');
 
+// Montar rutas interactivas del Expediente Documental V2 (RobotSIA 2.1 RC1)
+app.use('/api', createExpedienteRouter({
+  database,
+  queueManager,
+  auth,
+  requiereRol,
+  io,
+  downloadsRoot: path.resolve(__dirname, '../downloads')
+}));
+
+function buildCompactResumenV2(solicitud) {
+  try {
+    const repo = createSharedRepositoryFromDatabaseModule(database);
+    const cuenta = parseCuentaSolicitada(solicitud.numero_pago);
+    const row = cuenta !== null
+      ? getDb().prepare(`
+          SELECT expediente_id, version_concurrencia, completo, bloqueado, apto_carga_sia, resumen_json, updated_at
+          FROM expedientes_sia WHERE solicitud_id = ? AND numero_cuenta = ?
+          ORDER BY updated_at DESC LIMIT 1
+        `).get(String(solicitud.id), cuenta)
+      : getDb().prepare(`
+          SELECT expediente_id, version_concurrencia, completo, bloqueado, apto_carga_sia, resumen_json, updated_at
+          FROM expedientes_sia WHERE solicitud_id = ?
+          ORDER BY updated_at DESC LIMIT 1
+        `).get(String(solicitud.id));
+    if (!row) return null;
+    const resumen = row.resumen_json ? JSON.parse(row.resumen_json) : {};
+    const authRow = getDb().prepare(`
+      SELECT decision_id, responsable, fecha_decision
+      FROM expediente_decisiones_humanas
+      WHERE expediente_id = ? AND tipo_decision = 'AUTORIZACION_CARGA_SIA' AND version_afectada = ?
+      ORDER BY created_at DESC LIMIT 1
+    `).get(row.expediente_id, row.version_concurrencia);
+    return {
+      expedienteId: row.expediente_id,
+      versionConcurrencia: row.version_concurrencia,
+      completo: Boolean(row.completo),
+      bloqueado: Boolean(row.bloqueado),
+      aptoSia: Boolean(row.apto_carga_sia),
+      autorizadoSia: Boolean(authRow),
+      coberturaPorTipoPct: resumen.porcentajeCoberturaPorTipo ?? null,
+      conflictosVersion: resumen.conflictosVersion ?? 0,
+      pendientesOcr: resumen.pendientesOcr ?? 0,
+      updatedAt: row.updated_at
+    };
+  } catch (_e) {
+    return null;
+  }
+}
+
 app.get('/api/solicitudes', auth, (req, res) => {
   const data = solicitudes.listar({
     estado: req.query.estado || null,
     contrato: req.query.contrato || null,
     limite: parseInt(req.query.limite) || 100
-  });
+  }).map(s => ({
+    ...s,
+    origen_documental: s.origen_documental || 'SECOP',
+    resumen_v2: buildCompactResumenV2(s)
+  }));
   res.json({ exito: true, data });
 });
 
@@ -107,7 +165,9 @@ app.get('/api/solicitudes/:id', auth, (req, res) => {
     exito: true,
     data: {
       ...s,
+      origen_documental: s.origen_documental || 'SECOP',
       datos_contrato: s.datos_contrato_json ? JSON.parse(s.datos_contrato_json) : null,
+      resumen_v2: buildCompactResumenV2(s),
       historial,
       supervisiones: supervisionesData,
       fases: FASES
@@ -115,17 +175,32 @@ app.get('/api/solicitudes/:id', auth, (req, res) => {
   });
 });
 
-app.post('/api/solicitudes', auth, async (req, res) => {
+app.post('/api/solicitudes', auth, requiereRol('admin', 'supervisor'), async (req, res) => {
   try {
-    const { contrato, contratista, correo, numeroPago, numeroActa } = req.body;
+    const { contrato, contratista, correo, numeroPago, numeroActa, origenDocumental } = req.body;
     if (!contrato || !contratista) {
       return res.status(400).json({ error: 'Contrato y contratista son requeridos' });
     }
 
-    const id = solicitudes.crear({ contrato, contratista, correo, numeroPago, numeroActa });
-    io.emit('solicitud:nueva', { solicitudId: id, contrato, contratista });
+    const origen = String(origenDocumental || 'SECOP').toUpperCase() === 'MANUAL' ? 'MANUAL' : 'SECOP';
+    const id = solicitudes.crear({
+      contrato: String(contrato).trim(),
+      contratista: String(contratista).trim(),
+      correo: correo ? String(correo).trim() : null,
+      numeroPago: numeroPago !== undefined && numeroPago !== null ? String(numeroPago).trim() : null,
+      numeroActa: numeroActa ? String(numeroActa).trim() : null,
+      origenDocumental: origen
+    });
+    io.emit('solicitud:nueva', { solicitudId: id, contrato: String(contrato).trim(), contratista: String(contratista).trim(), origenDocumental: origen });
 
-    res.json({ exito: true, solicitudId: id, mensaje: 'Solicitud creada. Pendiente de aprobación.' });
+    res.json({
+      exito: true,
+      solicitudId: id,
+      origenDocumental: origen,
+      mensaje: origen === 'MANUAL'
+        ? 'Solicitud creada en modo incorporación manual. Adjunte los PDFs y ejecute el análisis documental.'
+        : 'Solicitud creada. Pendiente de aprobación.'
+    });
   } catch (error) {
     res.status(500).json({ error: error.message });
   }
@@ -173,7 +248,7 @@ app.post('/api/supervision/decidir', auth, async (req, res) => {
 });
 
 // --- Enriquecer datos del contrato (cédula, objeto, fechas, etc.) ---
-app.patch('/api/solicitudes/:id/datos', auth, async (req, res) => {
+app.patch('/api/solicitudes/:id/datos', auth, requiereRol('admin', 'supervisor'), async (req, res) => {
   try {
     const solicitudId = parseInt(req.params.id);
     const s = solicitudes.obtener(solicitudId);
@@ -221,7 +296,7 @@ app.patch('/api/solicitudes/:id/datos', auth, async (req, res) => {
 });
 
 // --- Firma Digital del Abogado y Expedición ---
-app.post('/api/solicitudes/:id/firmar-abogado', auth, async (req, res) => {
+app.post('/api/solicitudes/:id/firmar-abogado', auth, requiereRol('admin', 'supervisor'), async (req, res) => {
 
   try {
     const solicitudId = parseInt(req.params.id);

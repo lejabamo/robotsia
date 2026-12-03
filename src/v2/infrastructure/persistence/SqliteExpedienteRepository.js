@@ -697,14 +697,29 @@ class SqliteExpedienteRepository extends IExpedienteRepository {
                     );
                 }
 
-                // 4d. Anomalías y conflictos estructurados del análisis
+                // 4d. Anomalías y conflictos estructurados del análisis (marcar resueltas las que desaparecen sin borrar historial)
+                const activeAnomaliaKeys = new Set();
+                for (const an of expediente.anomalias) {
+                    const tipoCod = an.tipoDocumentalAfectado ? an.tipoDocumentalAfectado.codigo : null;
+                    activeAnomaliaKeys.add(computeStableHash({ cat: 'ANOMALIA_DOMINIO', tipoCod, desc: an.descripcion }));
+                }
+                const upsertAnomaliaAnalisis = this.db.prepare(`
+                    INSERT INTO expediente_anomalias_conflictos (
+                        expediente_id, clave_idempotencia, categoria, tipo_documental, descripcion, bloqueante, estado, metadata_json, fecha_registro
+                    ) VALUES (?, ?, ?, ?, ?, ?, 'ABIERTA', ?, ?)
+                    ON CONFLICT(expediente_id, clave_idempotencia) DO UPDATE SET
+                        estado = 'ABIERTA',
+                        bloqueante = excluded.bloqueante,
+                        metadata_json = excluded.metadata_json
+                `);
                 for (const item of (analysisResult.anomaliasYConflictos || [])) {
                     const clave = item.claveIdempotencia || computeStableHash({
                         cat: item.categoria,
                         tipo: item.tipoDocumental || null,
                         desc: item.descripcion
                     });
-                    insertAnomalia.run(
+                    activeAnomaliaKeys.add(clave);
+                    upsertAnomaliaAnalisis.run(
                         expedienteId,
                         clave,
                         item.categoria || 'ANOMALIA_DOMINIO',
@@ -714,6 +729,18 @@ class SqliteExpedienteRepository extends IExpedienteRepository {
                         JSON.stringify(item.metadata || null),
                         item.fechaRegistro || new Date().toISOString()
                     );
+                }
+                const existingOpenAnomalias = this.db.prepare(`
+                    SELECT id, clave_idempotencia FROM expediente_anomalias_conflictos
+                    WHERE expediente_id = ? AND estado = 'ABIERTA'
+                `).all(expedienteId);
+                const markResolvedStmt = this.db.prepare(`
+                    UPDATE expediente_anomalias_conflictos SET estado = 'RESUELTA' WHERE id = ?
+                `);
+                for (const openRow of existingOpenAnomalias) {
+                    if (!activeAnomaliaKeys.has(openRow.clave_idempotencia)) {
+                        markResolvedStmt.run(openRow.id);
+                    }
                 }
 
                 // 4e. Selección activa por slot (única fuente de verdad para futuros workers)
