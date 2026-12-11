@@ -1,29 +1,35 @@
 # RobotSIA 2.1 RC1 — Documento de Continuidad Operacional (`ROBOT_SIA_RESUME.md`)
 
-> **Fecha de cierre de jornada:** 3 de diciembre de 2026  
-> **Estado de ejecución:** Entorno Docker aislado `robotsia-release-isolated` detenido de forma segura (contenedores y volúmenes intactos).  
-> **Próxima actividad autorizada:** Evaluación funcional independiente **SAF-02-R1** mediante Codex sobre la solicitud `#5` (no iniciar nuevas implementaciones antes de completar SAF-02-R1).
+> **Última actualización:** 11 de diciembre de 2026  
+> **Veredicto RC1:** **APROBADO en el alcance funcional e interfaz probado** (`bafafe7`), tras evaluación independiente **SAF-02-R1** (flujo documental y bloqueo operacional) y **SAF-02-R2** (cuatro correcciones de interfaz).  
+> **Verificaciones NO repetidas en evaluación independiente SAF-02-R2:** error PDF `404` y funcionamiento sin conectividad de red (verificadas únicamente en pruebas del desarrollador).  
+> **Estado de ejecución:** Entorno Docker aislado `robotsia-release-isolated` activo y saludable en `http://localhost:3100` con integraciones externas y correo bloqueados (`BLOCK_EXTERNAL_INTEGRATIONS=true`, `DISABLE_EMAIL_POLLING=true`). Sin merge, sin push y sin iniciar nueva fase.
 
 ---
 
 ## 1. Estado Funcional Actual
 
-- **Versión candidata:** RobotSIA **2.1 RC1** con gestión documental interactiva V1–V2 en el Dashboard institucional (Gobernación del Cauca · GOV.CO), carga múltiple de PDFs aislada por solicitud/contrato/cuenta, análisis documental V2 real vía BullMQ, comparación lado a lado de conflictos de versiones, resolución humana justificada y autorización SIA Fail-Closed.
-- **Pruebas automatizadas:** **25/25 suites · 177/177 pruebas Jest en verde** (`npm test`), preservando 0 regresiones respecto al baseline estable.
-- **Corrección aplicada y pendiente de validación independiente:** **RC1-BUG-001** (`9d18e6d`) validada internamente sobre la solicitud `#5`, pendiente de certificación independiente en **SAF-02-R1**.
+- **Versión candidata:** RobotSIA **2.1 RC1** — **Aprobada en el alcance funcional e interfaz probado**:
+  - Gestión documental interactiva V1–V2 en el Dashboard institucional (Gobernación del Cauca · GOV.CO), carga múltiple de PDFs aislada por solicitud/contrato/cuenta, análisis documental V2 real vía BullMQ, detección y comparación lado a lado de conflictos de versiones, resolución humana justificada, reanálisis, autorización SIA Fail-Closed y detención limpia en `integracion_deshabilitada` sin reintentos automáticos.
+  - Cuatro correcciones de interfaz aprobadas en **SAF-02-R2** (`bafafe7`):
+    1. Interpretación explícita de timestamps UTC SQLite y visualización consistente en `America/Bogota` sin doble conversión ni alteración de registros históricos.
+    2. Cobertura documental V2 en listado general obtenida desde fuente canónica (`completitud_json` / `analysis_snapshot_json`), distinguiendo `100 %`, `0 %` y `Sin analizar`.
+    3. Conservación coherente de etapa y progreso en bloqueos externos: descarga SECOP en `Origen Docs` (`20 %`) y carga SIA en `Carga SIA` (`55 %`), sin retrocesos artificiales ni indicadores falsos de éxito.
+    4. Visor PDF local con `PDF.js` servido localmente (`/vendor/pdfjs/pdf.js` y `/vendor/pdfjs/pdf.worker.js`), sin CDN, con acceso autenticado, aislamiento por solicitud, navegación multipágina (`Anterior` / `Siguiente`), zoom y manejo visible de errores.
+- **Pruebas automatizadas:** **25/25 suites · 181/181 pruebas Jest en verde** (`npm test`), preservando 0 regresiones respecto al baseline estable.
 
 ---
 
-## 2. Ramas, Commits y Tag de Recuperación
+## 2. Ramas, Commits y Tags Preservados
 
 | Referencia | Hash | Rol / Estado |
 |---|---|---|
 | `release/v2.0-mvp` | `a35db43` | Baseline estable 2.0 (intacto, sin merge) |
 | `feature/agent-01-document-brain` | `b5962d6` | Cierre técnico aprobado de AGENT-01 (intacto) |
-| `feature/robotsia-2.1-functional` *(código)* | `9d18e6d` | RobotSIA 2.1 RC1 + corrección RC1-BUG-001 |
-| **Tag local de recuperación** | **`checkpoint/robotsia-2026-12-03`** → **`9d18e6d`** | Apunta estrictamente al commit de código funcional `9d18e6d` |
+| `checkpoint/robotsia-2026-12-03` *(tag local)* | `9d18e6d` | Checkpoint previo post-RC1-BUG-001 (intacto) |
+| `feature/robotsia-2.1-functional` *(código RC1)* | **`bafafe7`** | RobotSIA 2.1 RC1 + RC1-BUG-001 + 4 correcciones SAF-02-R1 (aprobado en SAF-02-R2) |
 
-*(Cualquier commit posterior en `feature/robotsia-2.1-functional` corresponde exclusivamente a documentación de continuidad y no modifica el código ni el tag `checkpoint/robotsia-2026-12-03`.)*
+*(El commit inmediatamente posterior a `bafafe7` en `feature/robotsia-2.1-functional` corresponde exclusivamente a esta actualización de `ROBOT_SIA_RESUME.md` y no modifica código fuente.)*
 
 ---
 
@@ -31,10 +37,12 @@
 
 | Imagen y etiqueta | ID exacto (SHA-256) | Tamaño | Procedencia verificada |
 |---|---|---:|---|
-| `robotsia-release-app:2.1-rc1-9d18e6d` | `sha256:bce1f4aea07830b3bb880614ff737b03b51545f68ea6d1d6e1cac6601bea3d70` | 556 MB | Construida desde `feature/robotsia-2.1-functional` (`9d18e6d`) |
-| `robotsia-release-workers:2.1-rc1-9d18e6d` | `sha256:069260e396f202d41a704e50998cb2a7ae928d5a5f5d2b291fce3d469193f0b2` | 2.14 GB | Construida desde `feature/robotsia-2.1-functional` (`9d18e6d`) |
+| `robotsia-release-app:2.1-rc1-bafafe7` | `sha256:322d770df7584b56304d07d788de7e748736a1f8966d2336c16d64948b7ee2c7` | 556 MB | Construida desde `feature/robotsia-2.1-functional` (`bafafe7`) |
+| `robotsia-release-workers:2.1-rc1-bafafe7` | `sha256:aed9ff5376bc4061a98c696a87579f3e3ebda5b60e52ad92b431c20ac966e0e1` | 2.14 GB | Construida desde `feature/robotsia-2.1-functional` (`bafafe7`) |
+| `robotsia-release-app:2.1-rc1-9d18e6d` | `sha256:bce1f4aea07830b3bb880614ff737b03b51545f68ea6d1d6e1cac6601bea3d70` | 556 MB | Checkpoint anterior (`9d18e6d`, preservado) |
+| `robotsia-release-workers:2.1-rc1-9d18e6d` | `sha256:069260e396f202d41a704e50998cb2a7ae928d5a5f5d2b291fce3d469193f0b2` | 2.14 GB | Checkpoint anterior (`9d18e6d`, preservado) |
 
-> **Advertencia de trazabilidad de etiquetas:** Las etiquetas `robotsia-release-app:v2.0-mvp` y `robotsia-release-workers:v2.0-mvp` en el daemon local apuntan actualmente a los mismos IDs de imagen de RC1 (`9d18e6d`) porque `docker-compose.isolated.yml` usa esos nombres de imagen. **No deben declararse como imágenes del baseline estable `a35db43`** sin reconstruir explícitamente desde `release/v2.0-mvp`.
+> **Advertencia de trazabilidad de etiquetas:** Las etiquetas `robotsia-release-app:v2.0-mvp` y `robotsia-release-workers:v2.0-mvp` en el daemon local apuntan a los mismos IDs de imagen de RC1 (`bafafe7`) porque `docker-compose.isolated.yml` utiliza esos nombres de imagen. **No deben declararse como imágenes del baseline estable `a35db43`** sin reconstruir explícitamente desde `release/v2.0-mvp`.
 
 ---
 
@@ -61,85 +69,99 @@ docker compose -f docker-compose.isolated.yml -p robotsia-release-isolated stop
 
 ---
 
-## 5. Ubicación de Respaldos (Fuera de Git)
+## 5. Ubicación y Comprobación de Respaldos (Fuera de Git)
 
-Respaldo consistente generado con `0` trabajos activos/en espera en BullMQ, `PRAGMA wal_checkpoint(TRUNCATE)`, `VACUUM INTO` (`PRAGMA integrity_check = ok`) y `REDIS SAVE`:
+### Respaldo vigente de `bafafe7` (11 de diciembre de 2026)
 
-- **Directorio de respaldo:** `C:\Users\jefes\.gemini\antigravity\brain\28ba27a1-445b-4644-8645-c1b103676877\scratch\backups\robotsia-2026-12-03_9d18e6d\`
-  - `sqlite\auditoria_isolated.db` (761,856 bytes · SHA-256 `d5d46dd28d92785277e5af7366121aa9c09748a814241db81982cb1e70c83b34`)
-  - `storage\` (copia completa de `/storage`)
-  - `downloads\` (61 archivos, incluyendo los 7 PDFs de `sol_5_9827-2026_c2`)
-  - `redis\` (4 archivos de persistencia Redis)
+Generado con `0` jobs activos y `0` en espera en BullMQ, `REDIS SAVE = OK`, `PRAGMA wal_checkpoint(TRUNCATE)` y `VACUUM INTO`:
+
+- **Directorio:** `C:\Users\jefes\.gemini\antigravity\brain\28ba27a1-445b-4644-8645-c1b103676877\scratch\backups\robotsia-2026-12-11_bafafe7\`
+  - `sqlite\auditoria_isolated.db` — **839,680 bytes** · SHA-256 `ccbc5d56ea6a798038962bcfdea223c9022e34a247e19b9c2c19338c614aeba8` · `PRAGMA integrity_check = ok`
+  - Conteo verificado sobre la copia SQLite: **7** solicitudes (`#1`–`#5` preservadas + sintéticas `#6` y `#7`), **5** expedientes, **5** decisiones humanas, **105** eventos de auditoría (solicitud `#5`: `EXP:5:9827-2026:C2`, `v5`, `2` decisiones, `33` eventos de auditoría).
+  - `storage\` — 2 archivos (copia completa de `/app/storage`)
+  - `downloads\` — 67 archivos (incluyendo los 7 PDFs intactos de `sol_5_9827-2026_c2`)
+  - `redis\` — 4 archivos de persistencia Redis
+  - `manifest.json` — registro de hashes, conteos e IDs de imagen.
+
+### Respaldo histórico anterior de `9d18e6d` (3 de diciembre de 2026, preservado)
+
+- **Directorio:** `C:\Users\jefes\.gemini\antigravity\brain\28ba27a1-445b-4644-8645-c1b103676877\scratch\backups\robotsia-2026-12-03_9d18e6d\`
+  - `sqlite\auditoria_isolated.db` (761,856 bytes · SHA-256 `d5d46dd28d92785277e5af7366121aa9c09748a814241db81982cb1e70c83b34`).
 - **Volúmenes Docker preservados:** `robotsia-release-isolated_iso_app_storage`, `robotsia-release-isolated_iso_redis_data`, `robotsia-release-isolated_iso_worker_downloads`, `robotsia-release-isolated_iso_worker_screenshots`.
 
 ---
 
-## 6. Corrección RC1-BUG-001 y Causa Raíz (`9d18e6d`)
+## 6. Resultados de Evaluaciones Independientes y Evidencias
 
-- **Defecto reportado en SAF-02:** Ambos informes del supervisor de la solicitud `#5` fueron clasificados erróneamente como `INDETERMINADO_SIN_TEXTO / NEEDS_OCR`, pese a tener capa de texto nativo extraíble.
-- **Causas raíz identificadas en runtime:**
-  1. `pdf-parse@1.1.1` (`pdf.js@1.10.100`) fallaba de forma no determinista con `FormatError: bad XRef entry` en PDFs `< 4 KB` asignados dentro del *Buffer pool* compartido de 8 KB de Node.js (`byteOffset > 0`).
-  2. `DocumentBrainBridge.js` capturaba silenciosamente errores de extracción devolviendo texto vacío (`text: ''`), enmascarando errores técnicos como `NEEDS_OCR`.
-  3. `RuleBasedDocumentClassifier.js` carecía de reglas genéricas para encabezados `INFORME DEL SUPERVISOR` / `INFORME DEL CONTRATISTA` independientes de `GC-F05`/`GC-F04`, y sus patrones de exclusión no estaban anclados a encabezados de línea.
-- **Corrección genérica aplicada:** aislamiento a `Uint8Array` exacto (`byteOffset = 0`) en `extractPagesFromPdfBuffer`, separación explícita entre `EXTRACTION_ERROR`, `NEEDS_OCR`, evidencia insuficiente/ambigua y documento desconocido con texto nativo, reglas genéricas de encabezados ancladas a inicio de línea y prueba de regresión focalizada (Test 05 en `src/v1/tests/robotsia-2.1-functional.test.js`).
+### SAF-02 (3 de diciembre de 2026) y corrección RC1-BUG-001 (`9d18e6d`)
+- **Resultado inicial:** FAIL por falsa clasificación `NEEDS_OCR` de los dos informes del supervisor en `#5` debido a `byteOffset > 0` del *Buffer pool* de Node.js en `pdf-parse`, enmascaramiento de `EXTRACTION_ERROR` y ausencia de reglas genéricas para encabezados `INFORME DEL SUPERVISOR` / `INFORME DEL CONTRATISTA`. Corregido en `9d18e6d`.
+- **Evidencia original:** `C:\Users\jefes\Documents\Codex\2026-12-03\referenced-chatgpt-conversation-this-is-an\outputs\RobotSIA_SAF02_prueba_y_evidencias.zip`
 
----
+### SAF-02-R1 (11 de diciembre de 2026 — Evaluación independiente del flujo funcional)
+- **Resultado:** **APROBADO con observaciones de interfaz.**
+- **Verificado en solicitud `#5` (`9827-2026`, cuenta `2`):**
+  - 7 PDFs reconocidos sin pendientes de OCR y documento ajeno excluido como `MISMATCH`.
+  - Conflicto resuelto seleccionando versión 1 con justificación auditada.
+  - Reanálisis a **`v5`: `COMPLETO`, `100 %`, `0` conflictos**.
+  - Autorización explícita registrada.
+  - Carga detenida en **`Integración Deshabilitada`**, sin reintentos durante **120 segundos** (cola `sia-upload`: `0` activos, `0` en espera, `0` fallidos).
+  - Decisiones y estado preservados tras recarga.
+- **Observaciones detectadas (resueltas posteriormente en `bafafe7`):** visor PDF gris en navegador integrado, cobertura ausente en listado general, desfase horario UTC/Bogotá entre decisiones y auditoría, y retroceso de etapa/progreso en `integracion_deshabilitada`.
+- **Rutas de evidencia SAF-02-R1:**
+  - Paquete completo: `C:\Users\jefes\Documents\Codex\2026-12-03\referenced-chatgpt-conversation-this-is-an\outputs\RobotSIA_SAF02_R1_resultados_2026-12-11.zip`
+  - Captura estado final `#5`: `C:\Users\jefes\Documents\Codex\2026-12-03\referenced-chatgpt-conversation-this-is-an\outputs\SAF02_R1_2026-12-11\11_estado_final.jpg`
 
-## 7. Estado Preservado de la Solicitud `#5` (Lista para SAF-02-R1)
-
-Conservada exactamente tras reanálisis por UI, sin resolver el conflicto ni alterar estados manualmente:
-
-- **Contrato sintético:** `9827-2026` · **Cuenta:** `2`
-- **Expediente:** `EXP:5:9827-2026:C2` · **Versión:** `v4` · **Estado:** `requiere_correccion_documentos` (`⚠️ Bloqueo Documental`)
-- **Cobertura por tipo:** `100 %` (`0` faltantes)
-- **Inventario:** 7 PDFs únicos clasificados en `SUCCESS` (`0` `NEEDS_OCR`, `0` `EXTRACTION_ERROR`), con `03_informe_supervisor_v1.pdf` y `06_informe_supervisor_v2_conflicto.pdf` reconocidos como `INFORME_SUPERVISOR`
-- **Pertinencia contractual:** `07_egreso_contrato_ajeno.pdf` (`7642-2026`) excluido como `MISMATCH`
-- **Conflicto abierto:** `VERSION_CONFLICT_REQUIRES_REVIEW:INFORME_SUPERVISOR::CUENTA_2`
-- **Decisiones humanas:** `0` · **Autorización SIA:** deshabilitada (`autorizadoParaSia: false`, `aptoTecnicoParaCarga: false`).
-
----
-
-## 8. Evidencias de Evaluación Independiente
-
-- **Paquete original SAF-02 (intacto):** `C:\Users\jefes\Documents\Codex\2026-12-03\referenced-chatgpt-conversation-this-is-an\outputs\RobotSIA_SAF02_prueba_y_evidencias.zip`
-- **Capturas de verificación post-corrección RC1-BUG-001:**
-  - `C:\Users\jefes\.gemini\antigravity\brain\28ba27a1-445b-4644-8645-c1b103676877\rc1_bug001_sol5_conflicto.png`
-  - `C:\Users\jefes\.gemini\antigravity\brain\28ba27a1-445b-4644-8645-c1b103676877\rc1_bug001_sol5_inventario.png`
-
----
-
-## 9. Funcionalidades Pendientes y Limitaciones Conocidas
-
-1. **Evaluación independiente de resolución de conflictos** (SAF-02-R1 sobre la solicitud `#5`).
-2. **Autorización documental (carga SIA)** verificada de extremo a extremo tras resolver el conflicto en SAF-02-R1.
-3. **Bloqueo operacional de integraciones externas** verificado en tiempo real al ejecutar/reanudar carga SIA tras autorización (confirmando transición limpia a `integracion_deshabilitada` sin reintentos automáticos).
-4. **Visualización PDF en navegadores sin visor nativo** (navegadores headless muestran el `<iframe>` gris aunque el endpoint entrega `application/pdf` válido y botón *Abrir en pestaña*; pendiente visor JS embebido tipo PDF.js si se requiere en headless).
-5. **Indicador de cobertura V2 en listado general** (actualmente muestra `- (vX)` en la tabla principal, aunque el detalle del expediente sí muestra `100 %`).
-6. **OCR real** para documentos escaneados genuinamente sin capa de texto (`PENDING_OCR`).
-7. **Integraciones SECOP II, SIA Observa y correo institucional** (calibración controlada en preproducción).
-8. **Generación de certificados (`AGENT-02`)** conectada estrictamente a `datosContratoConsolidados` V2 y soporte completo a Persona Jurídica.
-9. **Configuración de autenticación y gestión de usuarios para despliegue institucional** (las credenciales de prueba del entorno aislado ya están bloqueadas automáticamente en `NODE_ENV=production`).
+### SAF-02-R2 (11 de diciembre de 2026 — Evaluación independiente de las cuatro correcciones de interfaz sobre `bafafe7`)
+- **Resultado:** **APROBADO para las cuatro correcciones de interfaz.**
+- **Verificado en navegador por el evaluador independiente:**
+  - Horarios de decisiones y auditoría coinciden en `America/Bogota`.
+  - Cobertura en listado y detalle distingue **`100 %`**, **`0 %`** y **`Sin analizar`**.
+  - Bloqueos muestran la etapa y progreso correctos: **SECOP `20 %` (`Origen Docs`)** y **Carga SIA `55 %` (`Carga SIA`)**.
+  - Visor PDF local legible; navegación de tres páginas y controles de zoom funcionan.
+  - Solicitud `#5` intacta (`v5`, 2 decisiones, 33 eventos de auditoría); integraciones externas bloqueadas.
+- **Verificaciones explícitamente NO repetidas en SAF-02-R2 independiente:**
+  1. **Error PDF `404`** en el visor (verificado únicamente en la prueba del desarrollador: `saf02r2_09_visor_error_visible.png`).
+  2. **Funcionamiento sin conectividad de red** (verificado únicamente en la prueba del desarrollador con bloqueo de rutas externas en Playwright).
+- **Rutas de evidencia SAF-02-R2:**
+  - Paquete completo (informe + 15 capturas): `C:\Users\jefes\Documents\Codex\2026-12-03\referenced-chatgpt-conversation-this-is-an\outputs\RobotSIA_SAF02_R2_resultados_2026-12-11.zip`
+  - Captura visor PDF corregido: `C:\Users\jefes\Documents\Codex\2026-12-03\referenced-chatgpt-conversation-this-is-an\outputs\SAF02_R2_2026-12-11\04_visor_acta.jpg`
 
 ---
 
-## 10. Restricciones de Seguridad Vigentes
+## 7. Estado Preservado de las Solicitudes en SQLite
 
-- `BLOCK_EXTERNAL_INTEGRATIONS=true` y `DISABLE_EMAIL_POLLING=true` verificados en `robotsia-iso-app` y `robotsia-iso-workers`.
+- **Solicitudes `#1`–`#5` preservadas sin alteraciones**, en particular **`#5` (`9827-2026`, cuenta `2`)**:
+  - Expediente `EXP:5:9827-2026:C2`, versión **`v5`**, `COMPLETO`, cobertura **`100 %`**, `0` conflictos, `0` `NEEDS_OCR`, `7` PDFs locales, `2` decisiones humanas auditadas (resolución de conflicto y autorización SIA), `33` eventos de auditoría, detenida en `integracion_deshabilitada` (presentada en `Carga SIA` / `55 %` en modo solo lectura sin mutar el registro histórico).
+- **Solicitudes sintéticas creadas para validar ambos puntos de bloqueo y multipágina (`bafafe7`):**
+  - `#6` (`SYN-SECOP-2026`, cuenta `1`): bloqueo en descarga SECOP (`Origen Docs`, `20 %`, `Sin analizar`).
+  - `#7` (`9940-2026`, cuenta `3`): incluye PDF sintético de 3 páginas; autorizada en `v2` (`100 %`) y bloqueada en carga SIA (`Carga SIA`, `55 %`).
+
+---
+
+## 8. Funcionalidades Pendientes y Limitaciones Conocidas
+
+1. **Verificaciones pendientes de repetición independiente (si se requieren antes de despliegue):** error PDF `404` en el visor y operación completamente sin red.
+2. **Fuente tipográfica externa heredada del baseline:** `dashboard.html` conserva enlaces a Google Fonts de la v2.0 (con fallback a fuentes locales del sistema); el visor PDF no realiza solicitudes externas.
+3. **OCR real** para documentos escaneados genuinamente sin capa de texto (`PENDING_OCR`).
+4. **Integraciones SECOP II, SIA Observa y correo institucional** (calibración controlada en preproducción).
+5. **Generación de certificados (`AGENT-02`)** conectada estrictamente a `datosContratoConsolidados` V2 y validación sobre Holdout Set (incluyendo Persona Jurídica).
+6. **Configuración de autenticación y gestión de usuarios para despliegue institucional** (las credenciales de prueba del entorno aislado ya están bloqueadas automáticamente en `NODE_ENV=production`).
+
+---
+
+## 9. Restricciones de Seguridad Vigentes
+
+- `BLOCK_EXTERNAL_INTEGRATIONS=true` y `DISABLE_EMAIL_POLLING=true` activos en `robotsia-iso-app` y `robotsia-iso-workers`.
 - Red `iso-backend` marcada `internal: true` y `extra_hosts` bloqueando dominios de SECOP II, SIA Observa, Gmail y OpenAI hacia `127.0.0.1`.
-- Autorización por rol (`requiereRol('admin', 'supervisor')`) en todas las operaciones mutadoras; aislamiento físico de carpetas por solicitud/contrato/cuenta; validación `%PDF-` y anti path-traversal.
-- Credenciales de prueba prohibidas en `NODE_ENV=production` y omitidas de este documento.
+- Autorización por rol (`requiereRol('admin', 'supervisor')`), aislamiento físico por solicitud/contrato/cuenta, validación `%PDF-` y protección anti path-traversal.
+- Sin credenciales, PII ni PDFs reales incorporados al repositorio Git.
 
 ---
 
-## 11. Próxima Actividad Inmediata (`SAF-02-R1`) y Roadmap hacia Despliegue Institucional
+## 10. Próximos Pasos Sujetos a Autorización Explícita
 
-### Próxima sesión (obligatorio iniciar aquí)
-1. Ejecutar `docker compose -f docker-compose.isolated.yml -p robotsia-release-isolated start` y confirmar `http://localhost:3100/api/health`.
-2. Ejecutar evaluación funcional independiente **SAF-02-R1** mediante Codex sobre la solicitud `#5` (comparación de versiones, resolución humana justificada, reanálisis, autorización SIA y comprobación de bloqueo limpio de carga externa sin reintentos).
-
-### Roadmap posterior a la aprobación de SAF-02-R1
-1. Corregir hallazgos menores priorizados (cobertura `%` en tabla general, visor PDF JS si aplica).
-2. Aprobar estrategia de merge controlado hacia `release/v2.0-mvp` y etiquetado de imágenes de release.
-3. Ejecutar **AGENT-02** (generación certificada DOCX/Excel sobre `datosContratoConsolidados` V2 + Holdout Set con Persona Jurídica).
-4. Integrar adaptador OCR local para documentos escaneados y módulo de administración de usuarios institucionales.
-5. Ventana controlada de preproducción para calibración real de SECOP II, SIA Observa y correo institucional.
+No iniciar ninguna actividad sin autorización expresa:
+1. Decidir estrategia de merge controlado de `feature/robotsia-2.1-functional` hacia la rama de release y etiquetado formal de RC1.
+2. Evaluar si se requiere verificación independiente adicional del error PDF `404` y operación sin red.
+3. Planificar e iniciar **AGENT-02** (certificados DOCX/Excel sobre `datosContratoConsolidados` V2 + Holdout Set) y/o adaptador OCR real.
+4. Ventana controlada de preproducción para calibración real de SECOP II, SIA Observa y correo institucional.
