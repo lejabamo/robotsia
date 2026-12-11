@@ -10,7 +10,7 @@
 const { Queue, QueueEvents } = require('bullmq');
 const { getRedisConnection } = require('../config/redis');
 const { solicitudes, auditoria } = require('../config/database');
-const { getEstadoConfig, getSiguienteCola, puedeTransicionar } = require('./state-machine');
+const { FASES, getEstadoConfig, getSiguienteCola, puedeTransicionar } = require('./state-machine');
 const { workflowLogger } = require('../utils/logger');
 
 const log = workflowLogger('QUEUE-MANAGER');
@@ -145,16 +145,27 @@ async function transicionar(solicitudId, nuevoEstado, extraJobData = null, optio
   const config = getEstadoConfig(nuevoEstado);
   if (!config) throw new Error(`Estado desconocido: ${nuevoEstado}`);
 
+  const validFases = new Set([...FASES.map(f => f.id), 'error', 'rechazado']);
+  const faseFinal = (options?.faseOverride && validFases.has(options.faseOverride))
+    ? options.faseOverride
+    : config.fase;
+  const progresoFinal = (typeof options?.progresoOverride === 'number'
+    && Number.isFinite(options.progresoOverride)
+    && options.progresoOverride >= 0
+    && options.progresoOverride <= 100)
+    ? options.progresoOverride
+    : config.progreso;
+
   // Actualizar estado en BD
   solicitudes.actualizarEstado(
     solicitudId,
     nuevoEstado,
-    config.fase,
-    config.progreso,
+    faseFinal,
+    progresoFinal,
     config.campoFecha || null
   );
 
-  auditoria.registrar(solicitudId, config.fase.toUpperCase(), 'TRANSICION',
+  auditoria.registrar(solicitudId, faseFinal.toUpperCase(), 'TRANSICION',
     `${estadoActual} → ${nuevoEstado}: ${config.descripcion}`, 'info');
 
   // Emitir actualización al dashboard
@@ -162,8 +173,8 @@ async function transicionar(solicitudId, nuevoEstado, extraJobData = null, optio
     solicitudId,
     estadoAnterior: estadoActual,
     estadoNuevo: nuevoEstado,
-    fase: config.fase,
-    progreso: config.progreso,
+    fase: faseFinal,
+    progreso: progresoFinal,
     descripcion: config.descripcion
   });
 
@@ -182,7 +193,7 @@ async function transicionar(solicitudId, nuevoEstado, extraJobData = null, optio
     await agregarJob(siguienteCola, payload, jobOpts);
   }
 
-  return config;
+  return { ...config, fase: faseFinal, progreso: progresoFinal };
 }
 
 /**

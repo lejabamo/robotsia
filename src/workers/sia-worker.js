@@ -124,11 +124,16 @@ async function procesarCargaSIA(job, deps = {}) {
         motivo: 'EXTERNAL_INTEGRATION_DISABLED:SIA_OBSERVA'
       }
     );
-    await transicionarFn(solicitudId, 'integracion_deshabilitada');
+    await transicionarFn(solicitudId, 'integracion_deshabilitada', null, {
+      faseOverride: 'carga_sia',
+      progresoOverride: 55
+    });
     return {
       exito: false,
       bloqueado: true,
       integracionDeshabilitada: true,
+      faseBloqueo: 'carga_sia',
+      progresoBloqueo: 55,
       estadoOperacional: 'INTEGRACION_EXTERNA_DESHABILITADA',
       expedienteId: gate.expedienteId,
       versionConcurrencia: gate.versionConcurrencia,

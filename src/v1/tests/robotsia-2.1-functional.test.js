@@ -5,8 +5,16 @@ const http = require('http');
 const express = require('express');
 
 const { parseMultipartBuffer, sanitizeUploadedPdfName } = require('../../utils/multipart-pdf');
+const { normalizeUtcTimestamp, formatBogotaDateTime } = require('../../utils/time');
+const {
+  extractCanonicalCoveragePct,
+  resolveEffectiveBlockedStage,
+  normalizeSolicitudRecord,
+  normalizeAuditoriaRecord
+} = require('../../utils/expediente-view-helpers');
 const { procesarValidacionPdf } = require('../../workers/pdf-worker');
 const { procesarCargaSIA } = require('../../workers/sia-worker');
+const { procesarDescargaSecop } = require('../../workers/secop-worker');
 const { SqliteExpedienteRepository } = require('../../v2/infrastructure/persistence/SqliteExpedienteRepository');
 const { createExpedienteRouter } = require('../../api/routes/expediente-routes');
 const { requiereRol } = require('../../api/middleware/auth');
@@ -380,7 +388,15 @@ describe('RobotSIA 2.1 RC1 — Gestión Documental Interactiva, Resolución Huma
       );
       expect(sRes.exito).toBe(false);
       expect(sRes.integracionDeshabilitada).toBe(true);
+      expect(sRes.faseBloqueo).toBe('carga_sia');
+      expect(sRes.progresoBloqueo).toBe(55);
       expect(transitions).toContain('integracion_deshabilitada');
+      expect(deps.transicionar).toHaveBeenCalledWith(
+        20,
+        'integracion_deshabilitada',
+        null,
+        { faseOverride: 'carga_sia', progresoOverride: 55 }
+      );
     } finally {
       if (prevBlock === undefined) delete process.env.BLOCK_EXTERNAL_INTEGRATIONS;
       else process.env.BLOCK_EXTERNAL_INTEGRATIONS = prevBlock;
@@ -461,5 +477,154 @@ describe('RobotSIA 2.1 RC1 — Gestión Documental Interactiva, Resolución Huma
     const conCls = classifier.classify({ pages: [{ pageNumber: 1, text: conGenericText }] });
     expect(conCls.tipoDocumental).toBe('INFORME_CONTRATISTA');
     expect(conCls.extractionStatus).toBe('SUCCESS');
+  });
+
+  test('06. SAF-02-R1 Obs. 1 — Horarios UTC explícitos, America/Bogota consistente y cero doble conversión', () => {
+    const sqliteAuditTs = '2026-12-11 20:34:03';
+    const isoDecisionTs = '2026-12-11T20:34:03.428Z';
+
+    const normAudit = normalizeUtcTimestamp(sqliteAuditTs);
+    const normDecision = normalizeUtcTimestamp(isoDecisionTs);
+
+    expect(normAudit).toBe('2026-12-11T20:34:03Z');
+    expect(normDecision).toBe(isoDecisionTs);
+
+    // Idempotencia: aplicar normalizeUtcTimestamp varias veces no produce doble conversión
+    expect(normalizeUtcTimestamp(normAudit)).toBe('2026-12-11T20:34:03Z');
+    expect(normalizeUtcTimestamp('2026-12-11T15:34:03-05:00')).toBe('2026-12-11T15:34:03-05:00');
+
+    // Mismo instante en auditoría SQLite y decisión V2 se renderiza idéntico en America/Bogota
+    const bogotaAudit = formatBogotaDateTime(sqliteAuditTs);
+    const bogotaDecision = formatBogotaDateTime(isoDecisionTs);
+    expect(bogotaAudit).toBe(bogotaDecision);
+    expect(bogotaAudit).toContain('15:34:03');
+
+    // Registro de auditoría normalizado preserva el instante sin mutar BD
+    const normalizedRow = normalizeAuditoriaRecord({ id: 1, timestamp: sqliteAuditTs, evento: 'AUTORIZACION_CARGA_SIA_REGISTRADA' });
+    expect(normalizedRow.timestamp).toBe('2026-12-11T20:34:03Z');
+  });
+
+  test('07. SAF-02-R1 Obs. 2 — Cobertura canónica V2 distingue 100%, 0% y Sin analizar (null)', () => {
+    // Caso real SAF-02-R1: resumen_json sin porcentajeCoberturaPorTipo, pero completitud_json con 100%
+    const pct100 = extractCanonicalCoveragePct({
+      completitudJson: JSON.stringify({ coberturaRequisitos: { porcentajeCoberturaPorTipo: 100 } }),
+      resumenJson: JSON.stringify({ conflictosVersion: 0, pendientesOcr: 0 })
+    });
+    expect(pct100).toBe(100);
+
+    // Cobertura 0% en expediente analizado NO se confunde con null (Sin analizar)
+    const pctZero = extractCanonicalCoveragePct({
+      completitudJson: JSON.stringify({ coberturaRequisitos: { porcentajeCoberturaPorTipo: 0 } }),
+      resumenJson: JSON.stringify({})
+    });
+    expect(pctZero).toBe(0);
+    expect(pctZero).not.toBeNull();
+
+    // Fallback a analysis_snapshot_json si completitud_json no contiene el dato
+    const pctFromSnap = extractCanonicalCoveragePct({
+      completitudJson: null,
+      snapshotJson: JSON.stringify({ evaluacionEstado: { coberturaRequisitos: { porcentajeCoberturaPorTipo: 60 } } })
+    });
+    expect(pctFromSnap).toBe(60);
+
+    // Expediente sin datos de cobertura -> null
+    expect(extractCanonicalCoveragePct({ completitudJson: null, snapshotJson: null, resumenJson: null })).toBeNull();
+  });
+
+  test('08. SAF-02-R1 Obs. 3 — Etapa y progreso coherentes en bloqueo SECOP (descarga/20%) y bloqueo SIA (carga_sia/55%)', async () => {
+    // 8a. Verificación de secop-worker en bloqueo externo -> fase 'descarga', progreso 20 (sin 35% falso)
+    const prevBlock = process.env.BLOCK_EXTERNAL_INTEGRATIONS;
+    process.env.BLOCK_EXTERNAL_INTEGRATIONS = 'true';
+    const transMock = jest.fn(async () => ({ fase: 'descarga', progreso: 20 }));
+    const auditMock = { registrar: jest.fn() };
+    try {
+      const secopRes = await procesarDescargaSecop(
+        { data: { solicitudId: 77, contrato: '7700-2026' } },
+        { transicionar: transMock, auditoria: auditMock }
+      );
+      expect(secopRes.exito).toBe(false);
+      expect(secopRes.integracionDeshabilitada).toBe(true);
+      expect(secopRes.faseBloqueo).toBe('descarga');
+      expect(secopRes.progresoBloqueo).toBe(20);
+      expect(auditMock.registrar).toHaveBeenCalledWith(
+        77,
+        'DESCARGA',
+        'INTEGRACION_DESHABILITADA',
+        expect.stringContaining('SECOP II'),
+        'warn'
+      );
+      expect(transMock).toHaveBeenCalledWith(
+        77,
+        'integracion_deshabilitada',
+        null,
+        { faseOverride: 'descarga', progresoOverride: 20 }
+      );
+    } finally {
+      if (prevBlock === undefined) delete process.env.BLOCK_EXTERNAL_INTEGRATIONS;
+      else process.env.BLOCK_EXTERNAL_INTEGRATIONS = prevBlock;
+    }
+
+    // 8b. Compatibilidad solo-lectura para registros históricos (ej. #5 en SQLite con descarga/35 + auditoría CARGA_SIA)
+    const resolvedSiaLegacy = resolveEffectiveBlockedStage(
+      { id: 5, estado: 'integracion_deshabilitada', fase_actual: 'descarga', progreso: 35 },
+      { workflow: 'CARGA_SIA', evento: 'INTEGRACION_DESHABILITADA', detalle: 'SIA Observa deshabilitada' }
+    );
+    expect(resolvedSiaLegacy).toEqual({
+      fase_actual: 'carga_sia',
+      progreso: 55,
+      etapaBloqueoIntegracion: 'CARGA_SIA'
+    });
+
+    // 8c. Bloqueo histórico en descarga SECOP corrige progreso a 20% sin avanzar falsamente a 35%
+    const resolvedSecopLegacy = resolveEffectiveBlockedStage(
+      { id: 2, estado: 'integracion_deshabilitada', fase_actual: 'descarga', progreso: 35 },
+      { workflow: 'DESCARGA', evento: 'INTEGRACION_DESHABILITADA', detalle: 'Descarga SECOP II deshabilitada' }
+    );
+    expect(resolvedSecopLegacy).toEqual({
+      fase_actual: 'descarga',
+      progreso: 20,
+      etapaBloqueoIntegracion: 'DESCARGA_SECOP'
+    });
+
+    // 8d. normalizeSolicitudRecord normaliza timestamps y etapa efectiva en un solo paso sin mutar el objeto original
+    const rawSol = {
+      id: 5,
+      estado: 'integracion_deshabilitada',
+      fase_actual: 'descarga',
+      progreso: 35,
+      updated_at: '2026-12-11 20:34:15'
+    };
+    const fakeDb = {
+      prepare: () => ({
+        get: () => ({ workflow: 'CARGA_SIA', evento: 'INTEGRACION_DESHABILITADA', detalle: 'SIA Observa' })
+      })
+    };
+    const normalizedSol = normalizeSolicitudRecord(rawSol, fakeDb);
+    expect(normalizedSol.fase_actual).toBe('carga_sia');
+    expect(normalizedSol.progreso).toBe(55);
+    expect(normalizedSol.updated_at).toBe('2026-12-11T20:34:15Z');
+    expect(rawSol.fase_actual).toBe('descarga'); // Objeto original inmutable
+  });
+
+  test('09. SAF-02-R1 Obs. 4 — Visor PDF.js local disponible sin CDN externo', () => {
+    const pdfJsPath = require.resolve('pdf-parse/lib/pdf.js/v2.0.550/build/pdf.js');
+    const pdfWorkerPath = path.join(path.dirname(pdfJsPath), 'pdf.worker.js');
+    expect(fs.existsSync(pdfJsPath)).toBe(true);
+    expect(fs.existsSync(pdfWorkerPath)).toBe(true);
+
+    const dashboardHtml = fs.readFileSync(
+      path.resolve(__dirname, '../../dashboard/dashboard.html'),
+      'utf8'
+    );
+    expect(dashboardHtml).toContain('<script src="/vendor/pdfjs/pdf.js"></script>');
+    expect(dashboardHtml).not.toMatch(/cdnjs|jsdelivr|unpkg|pdfjs.*http/i);
+
+    const appJs = fs.readFileSync(
+      path.resolve(__dirname, '../../dashboard/app.js'),
+      'utf8'
+    );
+    expect(appJs).toContain("/vendor/pdfjs/pdf.worker.js");
+    expect(appJs).toContain('pdfViewerError');
+    expect(appJs).not.toContain('<iframe class="pdf-frame"');
   });
 });

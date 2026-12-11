@@ -154,7 +154,7 @@ const ESTADOS = {
   },
   integracion_deshabilitada: {
     fase: 'descarga',
-    progreso: 35,
+    progreso: 20,
     descripcion: 'Integración externa deshabilitada por configuración (modo aislado)',
     transiciones: ['pendiente_aprobacion', 'aprobado', 'descarga_completada', 'validando_pdfs', 'pdfs_validados', 'cargando_sia', 'rechazado'],
     requiereIntervencion: true

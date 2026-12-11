@@ -13,6 +13,8 @@ const path = require('path');
 const crypto = require('crypto');
 
 const { parseMultipartPdfUpload, isPdfBuffer } = require('../../utils/multipart-pdf');
+const { normalizeUtcTimestamp } = require('../../utils/time');
+const { normalizeSolicitudRecord } = require('../../utils/expediente-view-helpers');
 const {
   createSharedRepositoryFromDatabaseModule,
   resolveSolicitudDownloadDir,
@@ -146,10 +148,12 @@ function createExpedienteRouter({
         return res.status(400).json({ error: 'ID de solicitud inválido' });
       }
 
-      const solicitud = solicitudesRepo.obtener(solicitudId);
-      if (!solicitud) {
+      const rawSolicitud = solicitudesRepo.obtener(solicitudId);
+      if (!rawSolicitud) {
         return res.status(404).json({ error: 'Solicitud no encontrada' });
       }
+      const dbInstance = typeof database.getDb === 'function' ? database.getDb() : null;
+      const solicitud = normalizeSolicitudRecord(rawSolicitud, dbInstance);
 
       const cuentaNum = parseCuentaSolicitada(solicitud.numero_pago);
       const downloadDir = resolveSolicitudDownloadDir({
@@ -163,7 +167,7 @@ function createExpedienteRouter({
         nombreArchivo: f.nombreArchivo,
         tamanoBytes: f.tamanoBytes,
         hashFisico: f.hashFisico,
-        modificadoEn: f.modificadoEn
+        modificadoEn: normalizeUtcTimestamp(f.modificadoEn)
       }));
 
       const repo = resolveRepo();
@@ -186,6 +190,7 @@ function createExpedienteRouter({
               estado: solicitud.estado,
               faseActual: solicitud.fase_actual,
               progreso: solicitud.progreso,
+              etapaBloqueoIntegracion: solicitud.etapa_bloqueo_integracion || null,
               errores: solicitud.errores || null
             },
             almacenamiento: {
@@ -378,7 +383,12 @@ function createExpedienteRouter({
         f => f.extractionStatus === 'NEEDS_OCR' || f.tipoPrimario === 'INDETERMINADO_SIN_TEXTO'
       );
 
-      const autorizacionVigente = (persisted.decisionesHumanas || []).find(
+      const decisionesHumanas = (persisted.decisionesHumanas || []).map(d => ({
+        ...d,
+        fechaDecision: normalizeUtcTimestamp(d.fechaDecision)
+      }));
+
+      const autorizacionVigente = decisionesHumanas.find(
         d => d.tipoDecision === 'AUTORIZACION_CARGA_SIA'
           && d.versionAfectada === persisted.versionConcurrencia
           && d.responsable
@@ -400,6 +410,7 @@ function createExpedienteRouter({
             estado: solicitud.estado,
             faseActual: solicitud.fase_actual,
             progreso: solicitud.progreso,
+            etapaBloqueoIntegracion: solicitud.etapa_bloqueo_integracion || null,
             errores: solicitud.errores || null
           },
           almacenamiento: {
@@ -419,7 +430,7 @@ function createExpedienteRouter({
             bloqueado: Boolean(evalEstado.completitudFinal?.bloqueado),
             aptoTecnicoParaCarga: Boolean(evalEstado.aptitudCargaSia?.aptoTecnicoParaCarga),
             autorizadoParaSia: Boolean(autorizacionVigente),
-            updatedAt: persisted.updatedAt
+            updatedAt: normalizeUtcTimestamp(persisted.updatedAt)
           },
           cobertura: evalEstado.coberturaRequisitos || null,
           completitud: evalEstado.completitudFinal || null,
@@ -437,7 +448,7 @@ function createExpedienteRouter({
           documentosFaltantes,
           documentosPendientesOcr,
           datosContratoConsolidados: snap.datosContratoConsolidados || null,
-          decisionesHumanas: persisted.decisionesHumanas || [],
+          decisionesHumanas,
           anomalias: persisted.anomalias || [],
           operacionesCarga: persisted.operacionesCarga || [],
           integracionesExternasBloqueadas: process.env.BLOCK_EXTERNAL_INTEGRATIONS === 'true'

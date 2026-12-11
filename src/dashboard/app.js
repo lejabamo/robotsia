@@ -19,6 +19,44 @@ let currentSolicitudDetailData = null;
 let currentExpedienteTab = 'conflictos';
 let activePdfBlobUrl = null;
 let autoRefreshTimer = null;
+let pdfViewerState = {
+  doc: null,
+  pageNum: 1,
+  numPages: 0,
+  scale: 1.25,
+  renderTask: null,
+  sessionId: 0
+};
+
+const BOGOTA_TIMEZONE = 'America/Bogota';
+const SQLITE_UTC_REGEX = /^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}(\.\d+)?$/;
+const EXPLICIT_TZ_REGEX = /(Z|[+-]\d{2}:?\d{2})$/i;
+
+function normalizeUtcTimestamp(value) {
+  if (value === null || value === undefined || value === '') return null;
+  const raw = String(value).trim();
+  if (!raw) return null;
+  if (EXPLICIT_TZ_REGEX.test(raw)) return raw;
+  if (SQLITE_UTC_REGEX.test(raw)) return `${raw.replace(' ', 'T')}Z`;
+  return raw;
+}
+
+function formatBogotaDateTime(value) {
+  const iso = normalizeUtcTimestamp(value);
+  if (!iso) return '-';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return esc(value);
+  return new Intl.DateTimeFormat('es-CO', {
+    timeZone: BOGOTA_TIMEZONE,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hour12: false
+  }).format(d);
+}
 
 function esc(val) {
   if (val === null || val === undefined) return '';
@@ -454,7 +492,7 @@ function renderTablaSolicitudes(solicitudes, targetElementId) {
     let v2Cell = '<span style="color:var(--text-3);font-size:0.86rem">Sin analizar</span>';
     if (s.resumen_v2) {
       const r = s.resumen_v2;
-      const pct = r.coberturaPorTipoPct !== null ? `${r.coberturaPorTipoPct}%` : '-';
+      const pct = typeof r.coberturaPorTipoPct === 'number' ? `${r.coberturaPorTipoPct}%` : '—';
       const confTag = r.conflictosVersion > 0
         ? `<div style="color:var(--cauca-orange-dark);font-size:0.78rem;font-weight:700">⚔️ ${r.conflictosVersion} conflicto(s)</div>`
         : '';
@@ -755,13 +793,13 @@ function renderExpedienteView() {
   const canOp = canOperate();
   const totalPdfsLocales = data.almacenamiento?.totalPdfsLocales || 0;
 
-  // Timeline 100% consistente con el estado y fase actual
+  // Timeline 100% consistente con el estado y fase actual (sin retrocesos ni falsos éxitos)
   const fases = solDetail.fases || [];
   const faseActualObj = fases.find(f => f.id === s.faseActual);
   const timelineHtml = fases.map(f => {
     let cls = '';
     if (s.estado === 'finalizado') cls = 'done';
-    else if (s.faseActual === f.id) cls = 'current';
+    else if (s.faseActual === f.id) cls = s.estado === 'integracion_deshabilitada' ? 'blocked' : 'current';
     else if (faseActualObj && f.orden < faseActualObj.orden) cls = 'done';
     return `
       <div class="timeline-step ${cls}">
@@ -791,12 +829,21 @@ function renderExpedienteView() {
   // Banner principal de diagnóstico (diferenciando claramente cada caso)
   let bannerHtml = '';
   if (s.estado === 'integracion_deshabilitada') {
+    const etapaLabel = s.faseActual === 'carga_sia'
+      ? 'Carga SIA (SIA Observa)'
+      : s.faseActual === 'descarga'
+        ? 'Origen Docs (Descarga SECOP II)'
+        : (faseActualObj?.nombre || s.faseActual || 'Integración externa');
+    const authInfo = exp?.autorizadoParaSia && data.aptitudSia?.autorizacionVigente
+      ? `<div style="margin-top:4px;font-size:0.88rem">Autorización documental vigente (v${exp.versionConcurrencia}) por <strong>${esc(data.aptitudSia.autorizacionVigente.responsable)}</strong> (${esc(formatBogotaDateTime(data.aptitudSia.autorizacionVigente.fechaDecision))} COT). La carga externa NO fue ejecutada.</div>`
+      : '';
     bannerHtml = `
       <div class="exp-alert-box disabled">
-        <strong>🔒 Integración externa deshabilitada por configuración (modo aislado)</strong>
+        <strong>🔒 Integración externa deshabilitada en etapa: ${esc(etapaLabel)} (Progreso: ${Number(s.progreso) || 0}%)</strong>
         <div style="margin-top:4px;font-size:0.92rem">
-          No se realizaron reintentos automáticos ni cargas simuladas. Puede incorporar o analizar PDFs manualmente y verificar el expediente completo en este entorno.
+          No se realizaron reintentos automáticos ni cargas simuladas. El trámite permanece detenido en la etapa real donde la integración está bloqueada por configuración.
         </div>
+        ${authInfo}
       </div>
     `;
   } else if (s.estado === 'error') {
@@ -812,7 +859,7 @@ function renderExpedienteView() {
       <div class="exp-alert-box ok">
         <strong>🛡️ Expediente completo y autorizado para carga SIA (v${exp.versionConcurrencia})</strong>
         <div style="margin-top:4px;font-size:0.9rem">
-          Autorizado por <strong>${esc(auth?.responsable || '-')}</strong> el ${auth?.fechaDecision ? new Date(auth.fechaDecision).toLocaleString('es-CO') : '-'} — Justificación: "${esc(auth?.motivo || '')}".
+          Autorizado por <strong>${esc(auth?.responsable || '-')}</strong> el ${esc(formatBogotaDateTime(auth?.fechaDecision))} (America/Bogota) — Justificación: "${esc(auth?.motivo || '')}".
           ${data.integracionesExternasBloqueadas ? '<br><em>Nota: con integraciones externas bloqueadas, al reanudar la carga SIA el worker se detendrá de forma segura en estado de integración deshabilitada.</em>' : ''}
         </div>
       </div>
@@ -849,7 +896,9 @@ function renderExpedienteView() {
   }
 
   // Tarjetas KPI V2
-  const coberturaPct = data.cobertura ? `${data.cobertura.porcentajeCoberturaPorTipo}%` : '—';
+  const coberturaPct = data.analizado && typeof data.cobertura?.porcentajeCoberturaPorTipo === 'number'
+    ? `${data.cobertura.porcentajeCoberturaPorTipo}%`
+    : 'Sin analizar';
   const conflictosCount = (data.conflictosPendientes || []).length;
   const faltantesCount = (data.documentosFaltantes || []).length;
   const ocrCount = (data.documentosPendientesOcr || []).length;
@@ -876,7 +925,8 @@ function renderExpedienteView() {
           <div style="color:var(--text-2);font-size:0.95rem">
             <strong>Contratista:</strong> ${esc(s.contratista)} ·
             <strong>Origen:</strong> ${s.origenDocumental === 'MANUAL' ? '📎 Incorporación manual PDF' : '🌐 SECOP II'} ·
-            <strong>PDFs locales:</strong> ${totalPdfsLocales}
+            <strong>PDFs locales:</strong> ${totalPdfsLocales} ·
+            <strong>Etapa:</strong> ${esc(faseActualObj?.nombre || s.faseActual || '-')} (<strong>${Math.max(0, Math.min(100, Number(s.progreso) || 0))}%</strong>)
           </div>
         </div>
         <div>
@@ -1278,7 +1328,7 @@ function renderTabDecisionesYAuditoria(data, solDetail) {
 
   const decRows = decs.length > 0 ? decs.map(d => `
     <tr>
-      <td style="white-space:nowrap;font-size:0.85rem">${d.fechaDecision ? new Date(d.fechaDecision).toLocaleString('es-CO') : '-'}</td>
+      <td style="white-space:nowrap;font-size:0.85rem">${esc(formatBogotaDateTime(d.fechaDecision))}</td>
       <td><span class="badge ${d.tipoDecision === 'AUTORIZACION_CARGA_SIA' ? 'badge-done' : 'badge-active'}" style="font-size:0.75rem">${esc(d.tipoDecision)}</span></td>
       <td><strong>${esc(d.responsable)}</strong></td>
       <td><code>${esc(d.objetivoSlotOConflicto || '-')}</code> (v${d.versionAfectada ?? '-'})</td>
@@ -1290,7 +1340,7 @@ function renderTabDecisionesYAuditoria(data, solDetail) {
     const badgeClass = h.nivel === 'error' ? 'badge-error' : h.nivel === 'success' ? 'badge-done' : h.nivel === 'warn' ? 'badge-pending' : 'badge-active';
     return `
       <tr>
-        <td style="white-space:nowrap;font-size:0.85rem">${new Date(h.timestamp).toLocaleString('es-CO')}</td>
+        <td style="white-space:nowrap;font-size:0.85rem">${esc(formatBogotaDateTime(h.timestamp))}</td>
         <td><span class="badge ${badgeClass}" style="font-size:0.74rem">${esc(h.nivel.toUpperCase())}</span></td>
         <td><strong>${esc(h.workflow)}</strong></td>
         <td><code>${esc(h.evento)}</code></td>
@@ -1301,20 +1351,26 @@ function renderTabDecisionesYAuditoria(data, solDetail) {
 
   return `
     <div class="section">
-      <div class="section-header"><div class="section-title" style="font-size:1.05rem">⚖️ Historial de Decisiones Humanas V2 (${decs.length})</div></div>
+      <div class="section-header">
+        <div class="section-title" style="font-size:1.05rem">⚖️ Historial de Decisiones Humanas V2 (${decs.length})</div>
+        <span style="font-size:0.82rem;color:var(--text-3)">Zona horaria: <strong>America/Bogota (UTC-5)</strong></span>
+      </div>
       <div class="table-wrap">
         <table>
-          <thead><tr><th>Fecha</th><th>Tipo Decisión</th><th>Responsable</th><th>Objetivo / Versión</th><th>Justificación</th></tr></thead>
+          <thead><tr><th>Fecha (Bogotá)</th><th>Tipo Decisión</th><th>Responsable</th><th>Objetivo / Versión</th><th>Justificación</th></tr></thead>
           <tbody>${decRows}</tbody>
         </table>
       </div>
     </div>
 
     <div class="section">
-      <div class="section-header"><div class="section-title" style="font-size:1.05rem">📜 Trazabilidad de Auditoría de la Solicitud (${hist.length})</div></div>
+      <div class="section-header">
+        <div class="section-title" style="font-size:1.05rem">📜 Trazabilidad de Auditoría de la Solicitud (${hist.length})</div>
+        <span style="font-size:0.82rem;color:var(--text-3)">Zona horaria: <strong>America/Bogota (UTC-5)</strong></span>
+      </div>
       <div class="table-wrap">
         <table>
-          <thead><tr><th>Fecha</th><th>Nivel</th><th>Módulo</th><th>Evento</th><th>Detalle</th></tr></thead>
+          <thead><tr><th>Fecha (Bogotá)</th><th>Nivel</th><th>Módulo</th><th>Evento</th><th>Detalle</th></tr></thead>
           <tbody>${histRows}</tbody>
         </table>
       </div>
@@ -1462,26 +1518,147 @@ async function reanudarProcesoExpediente(solicitudId, accion = 'auto') {
 }
 
 // ==========================================
-// VISOR SEGURO DE PDF INLINE (JWT en header, Blob local)
+// VISOR LOCAL DE PDF CON PDF.JS (SIN CDN NI CONEXIONES EXTERNAS)
 // ==========================================
+function destroyActivePdfViewer() {
+  pdfViewerState.sessionId += 1;
+  if (pdfViewerState.renderTask) {
+    try { pdfViewerState.renderTask.cancel(); } catch (_e) {}
+    pdfViewerState.renderTask = null;
+  }
+  if (pdfViewerState.doc) {
+    try { pdfViewerState.doc.destroy(); } catch (_e) {}
+    pdfViewerState.doc = null;
+  }
+  pdfViewerState.pageNum = 1;
+  pdfViewerState.numPages = 0;
+  pdfViewerState.scale = 1.25;
+}
+
+function updatePdfToolbarUi() {
+  const indicator = document.getElementById('pdfPageIndicator');
+  const prevBtn = document.getElementById('btnPdfPrev');
+  const nextBtn = document.getElementById('btnPdfNext');
+  const zoomEl = document.getElementById('pdfZoomIndicator');
+  if (indicator) {
+    indicator.textContent = pdfViewerState.numPages > 0
+      ? `Página ${pdfViewerState.pageNum} de ${pdfViewerState.numPages}`
+      : 'Página —';
+  }
+  if (prevBtn) prevBtn.disabled = pdfViewerState.pageNum <= 1;
+  if (nextBtn) nextBtn.disabled = pdfViewerState.pageNum >= pdfViewerState.numPages;
+  if (zoomEl) zoomEl.textContent = `${Math.round(pdfViewerState.scale * 100)}%`;
+}
+
+async function renderPdfPage(pageNumber, expectedSessionId = pdfViewerState.sessionId) {
+  if (!pdfViewerState.doc || expectedSessionId !== pdfViewerState.sessionId) return;
+  const clamped = Math.max(1, Math.min(pdfViewerState.numPages, pageNumber));
+  pdfViewerState.pageNum = clamped;
+  updatePdfToolbarUi();
+
+  const wrap = document.getElementById('pdfCanvasWrap');
+  const canvas = document.getElementById('pdfCanvas');
+  if (!wrap || !canvas) return;
+
+  if (pdfViewerState.renderTask) {
+    try { pdfViewerState.renderTask.cancel(); } catch (_e) {}
+    pdfViewerState.renderTask = null;
+  }
+
+  try {
+    const page = await pdfViewerState.doc.getPage(clamped);
+    if (expectedSessionId !== pdfViewerState.sessionId) return;
+
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const viewport = page.getViewport(pdfViewerState.scale);
+    const scaledViewport = page.getViewport(pdfViewerState.scale * dpr);
+
+    canvas.width = Math.floor(scaledViewport.width);
+    canvas.height = Math.floor(scaledViewport.height);
+    canvas.style.width = `${Math.floor(viewport.width)}px`;
+    canvas.style.height = `${Math.floor(viewport.height)}px`;
+
+    const ctx = canvas.getContext('2d');
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+    const task = page.render({ canvasContext: ctx, viewport: scaledViewport });
+    pdfViewerState.renderTask = task;
+    await task.promise;
+    pdfViewerState.renderTask = null;
+    wrap.scrollTop = 0;
+  } catch (err) {
+    if (err && err.name === 'RenderingCancelledException') return;
+    renderPdfViewerError(`Error al renderizar la página ${clamped} del PDF`, err?.message || String(err));
+  }
+}
+
+function pdfPrevPage() {
+  if (pdfViewerState.pageNum > 1) {
+    renderPdfPage(pdfViewerState.pageNum - 1);
+  }
+}
+
+function pdfNextPage() {
+  if (pdfViewerState.pageNum < pdfViewerState.numPages) {
+    renderPdfPage(pdfViewerState.pageNum + 1);
+  }
+}
+
+function pdfChangeZoom(delta) {
+  const next = Math.max(0.6, Math.min(2.5, Number((pdfViewerState.scale + delta).toFixed(2))));
+  if (next !== pdfViewerState.scale) {
+    pdfViewerState.scale = next;
+    renderPdfPage(pdfViewerState.pageNum);
+  }
+}
+
+function renderPdfViewerError(title, detail) {
+  const bodyEl = document.getElementById('pdfViewerBody');
+  const toolbarEl = document.getElementById('pdfToolbar');
+  if (toolbarEl) toolbarEl.style.display = 'none';
+  if (bodyEl) {
+    bodyEl.innerHTML = `
+      <div class="pdf-error-box" role="alert" id="pdfViewerError">
+        <strong style="display:block;margin-bottom:6px">❌ ${esc(title)}</strong>
+        <div>${esc(detail || 'No fue posible abrir el archivo PDF.')}</div>
+      </div>
+    `;
+  }
+}
+
 async function verPdfSeguro(solicitudId, hashFisico, nombreArchivo) {
+  destroyActivePdfViewer();
+  const currentSession = pdfViewerState.sessionId;
   const backdrop = document.getElementById('modalBackdrop');
   const modal = document.getElementById('modalContent');
   modal.className = 'modal modal-pdf';
 
   modal.innerHTML = `
-    <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:12px;flex-wrap:wrap">
+    <div style="flex-shrink:0;display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:10px;flex-wrap:wrap">
       <div>
         <h3 style="margin:0;font-size:1.15rem">📄 ${esc(nombreArchivo)}</h3>
         <div style="font-size:0.8rem;color:var(--text-3)">SHA-256: <code>${esc(hashFisico)}</code></div>
       </div>
-      <div style="display:flex;gap:8px">
-        <a id="pdfExternalLink" class="btn btn-outline" target="_blank" rel="noopener" style="display:none;text-decoration:none">↗️ Abrir en pestaña</a>
+      <div style="display:flex;gap:8px;flex-wrap:wrap">
+        <a id="pdfExternalLink" class="btn btn-outline" download="${esc(nombreArchivo)}" style="display:none;text-decoration:none">⬇️ Descargar PDF</a>
         <button class="btn btn-outline" onclick="closeModal()">Cerrar</button>
       </div>
     </div>
-    <div id="pdfViewerBody" style="flex:1;display:flex;align-items:center;justify-content:center;color:var(--text-3)">
-      Cargando PDF de forma segura...
+    <div id="pdfToolbar" class="pdf-toolbar" style="display:none">
+      <div class="pdf-toolbar-group">
+        <button type="button" class="btn btn-outline" id="btnPdfPrev" style="min-height:34px;padding:4px 12px" onclick="pdfPrevPage()" disabled>◀ Anterior</button>
+        <span id="pdfPageIndicator" class="pdf-page-indicator">Página 1 de 1</span>
+        <button type="button" class="btn btn-outline" id="btnPdfNext" style="min-height:34px;padding:4px 12px" onclick="pdfNextPage()" disabled>Siguiente ▶</button>
+      </div>
+      <div class="pdf-toolbar-group">
+        <button type="button" class="btn btn-outline" id="btnPdfZoomOut" style="min-height:34px;padding:4px 10px" onclick="pdfChangeZoom(-0.2)">−</button>
+        <span id="pdfZoomIndicator" style="font-size:0.86rem;font-weight:700;min-width:46px;text-align:center">125%</span>
+        <button type="button" class="btn btn-outline" id="btnPdfZoomIn" style="min-height:34px;padding:4px 10px" onclick="pdfChangeZoom(0.2)">+</button>
+      </div>
+    </div>
+    <div id="pdfViewerBody" style="flex:1;min-height:0;width:100%;display:flex;flex-direction:column;overflow:hidden;color:var(--text-3)">
+      <div style="margin:auto">Cargando PDF de forma segura...</div>
     </div>
   `;
   backdrop.classList.add('open');
@@ -1490,28 +1667,63 @@ async function verPdfSeguro(solicitudId, hashFisico, nombreArchivo) {
     const res = await fetch(`/api/solicitudes/${solicitudId}/documentos/${encodeURIComponent(hashFisico)}/ver`, {
       headers: { 'Authorization': `Bearer ${token}` }
     });
+    if (currentSession !== pdfViewerState.sessionId) return;
+
     if (!res.ok) {
       const errData = await res.json().catch(() => ({}));
       throw new Error(errData.error || `HTTP ${res.status}`);
     }
-    const blob = await res.blob();
+
+    const arrayBuffer = await res.arrayBuffer();
+    if (currentSession !== pdfViewerState.sessionId) return;
+
+    if (!arrayBuffer || arrayBuffer.byteLength === 0) {
+      throw new Error('El documento PDF devuelto está vacío.');
+    }
+
+    const pdfBytes = new Uint8Array(arrayBuffer);
+    const blob = new Blob([pdfBytes], { type: 'application/pdf' });
     if (activePdfBlobUrl) URL.revokeObjectURL(activePdfBlobUrl);
     activePdfBlobUrl = URL.createObjectURL(blob);
 
-    const bodyEl = document.getElementById('pdfViewerBody');
     const linkEl = document.getElementById('pdfExternalLink');
     if (linkEl) {
       linkEl.href = activePdfBlobUrl;
       linkEl.style.display = 'inline-flex';
     }
-    if (bodyEl) {
-      bodyEl.innerHTML = `<iframe class="pdf-frame" src="${activePdfBlobUrl}" title="${esc(nombreArchivo)}"></iframe>`;
+
+    const pdfLib = window.pdfjsLib || window['pdfjs-dist/build/pdf'];
+    if (!pdfLib || typeof pdfLib.getDocument !== 'function') {
+      throw new Error('El motor local PDF.js no se encuentra cargado en el navegador.');
     }
-  } catch (err) {
+
+    if (pdfLib.GlobalWorkerOptions) {
+      pdfLib.GlobalWorkerOptions.workerSrc = '/vendor/pdfjs/pdf.worker.js';
+    }
+
+    const loadingTask = pdfLib.getDocument({ data: pdfBytes });
+    const pdfDoc = await loadingTask.promise;
+    if (currentSession !== pdfViewerState.sessionId) {
+      try { pdfDoc.destroy(); } catch (_e) {}
+      return;
+    }
+
+    pdfViewerState.doc = pdfDoc;
+    pdfViewerState.numPages = pdfDoc.numPages || 1;
+    pdfViewerState.pageNum = 1;
+    pdfViewerState.scale = 1.25;
+
+    const toolbarEl = document.getElementById('pdfToolbar');
     const bodyEl = document.getElementById('pdfViewerBody');
+    if (toolbarEl) toolbarEl.style.display = 'flex';
     if (bodyEl) {
-      bodyEl.innerHTML = `<div style="color:var(--danger);font-weight:700">No fue posible visualizar el PDF: ${esc(err.message)}</div>`;
+      bodyEl.innerHTML = `<div id="pdfCanvasWrap" class="pdf-canvas-wrap"><canvas id="pdfCanvas" class="pdf-canvas"></canvas></div>`;
     }
+
+    await renderPdfPage(1, currentSession);
+  } catch (err) {
+    if (currentSession !== pdfViewerState.sessionId) return;
+    renderPdfViewerError('No fue posible visualizar el PDF', err?.message || String(err));
   }
 }
 
@@ -1615,6 +1827,7 @@ async function firmarComoAbogado(id, decision) {
 }
 
 function closeModal() {
+  destroyActivePdfViewer();
   document.getElementById('modalBackdrop').classList.remove('open');
   document.getElementById('modalContent').className = 'modal';
   if (activePdfBlobUrl) {
@@ -1687,12 +1900,13 @@ function renderAuditoria() {
   contentArea.innerHTML = `
     <div class="section-header">
       <div class="section-title">📜 Trazabilidad de Auditoría e Incidentes</div>
+      <span style="font-size:0.84rem;color:var(--text-3)">Zona horaria: <strong>America/Bogota (UTC-5)</strong></span>
     </div>
     <div class="table-wrap">
       <table>
         <thead>
           <tr>
-            <th>Fecha y Hora</th>
+            <th>Fecha y Hora (Bogotá)</th>
             <th>Nivel</th>
             <th>Módulo</th>
             <th>Evento</th>
@@ -1721,7 +1935,7 @@ async function cargarAuditoria() {
         const badgeClass = a.nivel === 'error' ? 'badge-error' : a.nivel === 'success' ? 'badge-done' : a.nivel === 'warn' ? 'badge-pending' : 'badge-active';
         return `
           <tr>
-            <td style="font-size:0.9rem;color:var(--text-3);white-space:nowrap">${new Date(a.timestamp).toLocaleString('es-CO')}</td>
+            <td style="font-size:0.9rem;color:var(--text-3);white-space:nowrap">${esc(formatBogotaDateTime(a.timestamp))}</td>
             <td><span class="badge ${badgeClass}" style="font-size:0.78rem">${esc(a.nivel.toUpperCase())}</span></td>
             <td><strong style="color:var(--text-0)">${esc(a.workflow)}</strong></td>
             <td><code style="background:var(--bg-3);padding:3px 8px;border-radius:6px;border:1px solid var(--border);font-size:0.85rem">${esc(a.evento)}</code></td>

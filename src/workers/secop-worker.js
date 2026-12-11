@@ -6,13 +6,16 @@ const { solicitudes, auditoria } = require('../config/database');
 const { transicionar } = require('../queues/queue-manager');
 const path = require('path');
 
-async function procesarDescargaSecop(job) {
+async function procesarDescargaSecop(job, deps = {}) {
   const { solicitudId, contrato } = job.data;
+  const auditoriaRepo = deps.auditoria || auditoria;
+  const transicionarFn = deps.transicionar || transicionar;
+  const descargarFn = deps.descargarDocumentosSecop || descargarDocumentosSecop;
 
   // Diferenciar integración deshabilitada por configuración (0 reintentos automáticos BullMQ)
   if (process.env.BLOCK_EXTERNAL_INTEGRATIONS === 'true') {
-    if (auditoria && typeof auditoria.registrar === 'function') {
-      auditoria.registrar(
+    if (auditoriaRepo && typeof auditoriaRepo.registrar === 'function') {
+      auditoriaRepo.registrar(
         solicitudId,
         'DESCARGA',
         'INTEGRACION_DESHABILITADA',
@@ -20,22 +23,27 @@ async function procesarDescargaSecop(job) {
         'warn'
       );
     }
-    await transicionar(solicitudId, 'integracion_deshabilitada');
+    await transicionarFn(solicitudId, 'integracion_deshabilitada', null, {
+      faseOverride: 'descarga',
+      progresoOverride: 20
+    });
     return {
       exito: false,
       bloqueado: true,
       integracionDeshabilitada: true,
+      faseBloqueo: 'descarga',
+      progresoBloqueo: 20,
       motivo: 'EXTERNAL_INTEGRATION_DISABLED:SECOP_II'
     };
   }
 
-  await transicionar(solicitudId, 'descargando_secop');
+  await transicionarFn(solicitudId, 'descargando_secop');
 
   const outputDir = path.join(__dirname, '../../downloads', contrato);
-  const resultado = await descargarDocumentosSecop(contrato, outputDir, { headless: true });
+  const resultado = await descargarFn(contrato, outputDir, { headless: true });
 
   if (resultado.exito) {
-    await transicionar(solicitudId, 'descarga_completada');
+    await transicionarFn(solicitudId, 'descarga_completada');
   } else {
     throw new Error(`Descarga incompleta: ${resultado.descargasExitosas}/${resultado.totalDocumentos || 4} documentos`);
   }

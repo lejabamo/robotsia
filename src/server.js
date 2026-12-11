@@ -27,6 +27,13 @@ const database = require('./config/database');
 const queueManager = require('./queues/queue-manager');
 const { createExpedienteRouter } = require('./api/routes/expediente-routes');
 const { createSharedRepositoryFromDatabaseModule, parseCuentaSolicitada } = require('./v2/infrastructure/bridge/DocumentBrainBridge');
+const { normalizeUtcTimestamp } = require('./utils/time');
+const {
+  extractCanonicalCoveragePct,
+  normalizeSolicitudRecord,
+  normalizeAuditoriaRecord,
+  normalizeSupervisionRecord
+} = require('./utils/expediente-view-helpers');
 
 const log = workflowLogger('SERVER');
 
@@ -58,7 +65,17 @@ app.use('/api/', rateLimit({
 app.use('/screenshots', express.static(path.join(__dirname, '../screenshots')));
 app.use('/storage', auth, express.static(path.join(__dirname, '../storage')));
 
-// Servir frontend del dashboard
+// Servir frontend del dashboard y visor PDF.js local (sin CDN ni conexiones externas)
+const pdfJsBuildDir = path.dirname(require.resolve('pdf-parse/lib/pdf.js/v2.0.550/build/pdf.js'));
+app.get('/vendor/pdfjs/pdf.js', (req, res) => {
+  res.type('application/javascript');
+  res.sendFile(path.join(pdfJsBuildDir, 'pdf.js'));
+});
+app.get('/vendor/pdfjs/pdf.worker.js', (req, res) => {
+  res.type('application/javascript');
+  res.sendFile(path.join(pdfJsBuildDir, 'pdf.worker.js'));
+});
+
 app.use(express.static(path.join(__dirname, 'dashboard')));
 app.get('/', (req, res) => {
   res.sendFile(path.join(__dirname, 'dashboard', 'dashboard.html'));
@@ -103,22 +120,31 @@ app.use('/api', createExpedienteRouter({
 
 function buildCompactResumenV2(solicitud) {
   try {
-    const repo = createSharedRepositoryFromDatabaseModule(database);
+    createSharedRepositoryFromDatabaseModule(database);
     const cuenta = parseCuentaSolicitada(solicitud.numero_pago);
+    const db = getDb();
     const row = cuenta !== null
-      ? getDb().prepare(`
-          SELECT expediente_id, version_concurrencia, completo, bloqueado, apto_carga_sia, resumen_json, updated_at
+      ? db.prepare(`
+          SELECT expediente_id, version_concurrencia, completo, bloqueado, apto_carga_sia,
+                 resumen_json, completitud_json, analysis_snapshot_json, updated_at
           FROM expedientes_sia WHERE solicitud_id = ? AND numero_cuenta = ?
           ORDER BY updated_at DESC LIMIT 1
         `).get(String(solicitud.id), cuenta)
-      : getDb().prepare(`
-          SELECT expediente_id, version_concurrencia, completo, bloqueado, apto_carga_sia, resumen_json, updated_at
+      : db.prepare(`
+          SELECT expediente_id, version_concurrencia, completo, bloqueado, apto_carga_sia,
+                 resumen_json, completitud_json, analysis_snapshot_json, updated_at
           FROM expedientes_sia WHERE solicitud_id = ?
           ORDER BY updated_at DESC LIMIT 1
         `).get(String(solicitud.id));
     if (!row) return null;
     const resumen = row.resumen_json ? JSON.parse(row.resumen_json) : {};
-    const authRow = getDb().prepare(`
+    const completitud = row.completitud_json ? JSON.parse(row.completitud_json) : {};
+    const coberturaPorTipoPct = extractCanonicalCoveragePct({
+      completitudJson: completitud,
+      snapshotJson: row.analysis_snapshot_json,
+      resumenJson: resumen
+    });
+    const authRow = db.prepare(`
       SELECT decision_id, responsable, fecha_decision
       FROM expediente_decisiones_humanas
       WHERE expediente_id = ? AND tipo_decision = 'AUTORIZACION_CARGA_SIA' AND version_afectada = ?
@@ -131,10 +157,12 @@ function buildCompactResumenV2(solicitud) {
       bloqueado: Boolean(row.bloqueado),
       aptoSia: Boolean(row.apto_carga_sia),
       autorizadoSia: Boolean(authRow),
-      coberturaPorTipoPct: resumen.porcentajeCoberturaPorTipo ?? null,
-      conflictosVersion: resumen.conflictosVersion ?? 0,
-      pendientesOcr: resumen.pendientesOcr ?? 0,
-      updatedAt: row.updated_at
+      coberturaPorTipoPct,
+      conflictosVersion: typeof resumen.conflictosVersion === 'number'
+        ? resumen.conflictosVersion
+        : (Array.isArray(completitud.conflictosPendientes) ? completitud.conflictosPendientes.length : 0),
+      pendientesOcr: typeof resumen.pendientesOcr === 'number' ? resumen.pendientesOcr : 0,
+      updatedAt: normalizeUtcTimestamp(row.updated_at)
     };
   } catch (_e) {
     return null;
@@ -142,24 +170,30 @@ function buildCompactResumenV2(solicitud) {
 }
 
 app.get('/api/solicitudes', auth, (req, res) => {
+  const db = getDb();
   const data = solicitudes.listar({
     estado: req.query.estado || null,
     contrato: req.query.contrato || null,
     limite: parseInt(req.query.limite) || 100
-  }).map(s => ({
-    ...s,
-    origen_documental: s.origen_documental || 'SECOP',
-    resumen_v2: buildCompactResumenV2(s)
-  }));
+  }).map(raw => {
+    const s = normalizeSolicitudRecord(raw, db);
+    return {
+      ...s,
+      origen_documental: s.origen_documental || 'SECOP',
+      resumen_v2: buildCompactResumenV2(s)
+    };
+  });
   res.json({ exito: true, data });
 });
 
 app.get('/api/solicitudes/:id', auth, (req, res) => {
-  const s = solicitudes.obtener(parseInt(req.params.id));
-  if (!s) return res.status(404).json({ error: 'No encontrada' });
+  const raw = solicitudes.obtener(parseInt(req.params.id));
+  if (!raw) return res.status(404).json({ error: 'No encontrada' });
 
-  const historial = auditoria.listar({ solicitudId: s.id, limite: 100 });
-  const supervisionesData = supervisiones.porSolicitud(s.id);
+  const db = getDb();
+  const s = normalizeSolicitudRecord(raw, db);
+  const historial = auditoria.listar({ solicitudId: s.id, limite: 100 }).map(normalizeAuditoriaRecord);
+  const supervisionesData = supervisiones.porSolicitud(s.id).map(normalizeSupervisionRecord);
 
   res.json({
     exito: true,
@@ -403,7 +437,7 @@ app.get('/api/auditoria', auth, (req, res) => {
     nivel: req.query.nivel || null,
     workflow: req.query.workflow || null,
     limite: parseInt(req.query.limite) || 200
-  });
+  }).map(normalizeAuditoriaRecord);
   res.json({ exito: true, data });
 });
 
