@@ -18,6 +18,10 @@ const { normalizeSolicitudRecord } = require('../../utils/expediente-view-helper
 const { getIntegrationStatus, isRestrictedEnvironment } = require('../../config/integration-controls');
 const { ROLE_LABELS, PERMISSION_ROLES } = require('../middleware/auth');
 const {
+  InstitutionalDocumentGenerator,
+  evaluarYPrepararDatosDocumentales
+} = require('../../v2/infrastructure/documents/InstitutionalDocumentGenerator');
+const {
   createSharedRepositoryFromDatabaseModule,
   resolveSolicitudDownloadDir,
   listSolicitudLocalPdfs,
@@ -990,6 +994,179 @@ function createExpedienteRouter({
         accionEjecutada: 'recuperar_sin_pdfs',
         mensaje: 'Solicitud recuperada a estado pendiente. Adjunte los archivos PDF para iniciar el análisis documental.'
       });
+    } catch (error) {
+      res.status(error.statusCode || 500).json({ error: error.message });
+    }
+  });
+
+  // =========================================================================
+  // 10. AGENT-02: Generación Documental Word & Excel sobre V2
+  // =========================================================================
+  const createDocGenerator = () => {
+    const dbInstance = typeof database.getDb === 'function' ? database.getDb() : null;
+    return new InstitutionalDocumentGenerator({
+      db: dbInstance,
+      storageRoot: path.resolve(process.env.STORAGE_PATH || path.join(__dirname, '../../../storage'))
+    });
+  };
+
+  router.get('/solicitudes/:id/documentos-generados', auth, async (req, res) => {
+    try {
+      const solicitudId = parseInt(req.params.id, 10);
+      if (Number.isNaN(solicitudId)) return res.status(400).json({ error: 'ID inválido' });
+      const solicitud = solicitudesRepo.obtener(solicitudId);
+      if (!solicitud) return res.status(404).json({ error: 'Solicitud no encontrada' });
+
+      const cuentaNum = parseCuentaSolicitada(solicitud.numero_pago);
+      const repo = resolveRepo();
+      const persisted = (await repo.obtenerAnalisisPorSolicitud(solicitudId, cuentaNum))
+        || (await repo.obtenerAnalisisPorSolicitud(solicitudId));
+
+      const prevalidacion = evaluarYPrepararDatosDocumentales({
+        solicitud,
+        persistedExpediente: persisted
+      });
+
+      const gen = createDocGenerator();
+      const documentos = gen.listarDocumentos(solicitudId);
+
+      res.json({
+        exito: true,
+        data: {
+          prevalidacion,
+          documentos
+        }
+      });
+    } catch (error) {
+      res.status(error.statusCode || 500).json({ error: error.message });
+    }
+  });
+
+  router.post('/solicitudes/:id/documentos-generados/borrador', auth, requiereRol('admin', 'supervisor'), async (req, res) => {
+    try {
+      const solicitudId = parseInt(req.params.id, 10);
+      if (Number.isNaN(solicitudId)) return res.status(400).json({ error: 'ID inválido' });
+      const solicitud = solicitudesRepo.obtener(solicitudId);
+      if (!solicitud) return res.status(404).json({ error: 'Solicitud no encontrada' });
+
+      const cuentaNum = parseCuentaSolicitada(solicitud.numero_pago);
+      const repo = resolveRepo();
+      const persisted = (await repo.obtenerAnalisisPorSolicitud(solicitudId, cuentaNum))
+        || (await repo.obtenerAnalisisPorSolicitud(solicitudId));
+
+      const gen = createDocGenerator();
+      const resultado = gen.generarBorradores({
+        solicitud,
+        persistedExpediente: persisted,
+        generadoPor: req.user.email,
+        incluirExcel: req.body?.incluirExcel !== false
+      });
+
+      if (!resultado.generado) {
+        auditoriaRepo.registrar(
+          solicitudId,
+          'CERTIFICADO',
+          'BORRADOR_BLOQUEADO_DATOS_INCOMPLETOS',
+          `${req.user.email} intentó generar borrador documental, bloqueado por faltantes: ${(resultado.faltantes || []).map(f => f.campo).join(', ')}`,
+          'warn',
+          req.user.id,
+          { faltantes: resultado.faltantes, contradicciones: resultado.contradicciones }
+        );
+        return res.status(422).json({
+          exito: false,
+          bloqueado: true,
+          error: 'No se puede generar el certificado porque faltan datos obligatorios o existen contradicciones en el expediente V2.',
+          faltantes: resultado.faltantes,
+          contradicciones: resultado.contradicciones,
+          advertencias: resultado.advertencias
+        });
+      }
+
+      const wordDoc = resultado.documentos.find(d => d.tipoDocumento === 'CERTIFICADO_WORD');
+      if (wordDoc) {
+        solicitudesRepo.setCertificado(solicitudId, wordDoc.rutaArchivo);
+      }
+
+      auditoriaRepo.registrar(
+        solicitudId,
+        'CERTIFICADO',
+        'BORRADOR_DOCUMENTAL_GENERADO',
+        `${req.user.email} generó borrador Word/Excel v${resultado.versionDocumento}`,
+        'success',
+        req.user.id,
+        { versionDocumento: resultado.versionDocumento, archivos: resultado.documentos.map(d => d.nombreArchivo) }
+      );
+      emitUpdate(solicitudId, { descripcion: `Borrador Word/Excel v${resultado.versionDocumento} generado` });
+
+      res.status(201).json({
+        exito: true,
+        data: resultado
+      });
+    } catch (error) {
+      res.status(error.statusCode || 500).json({ error: error.message });
+    }
+  });
+
+  router.get('/solicitudes/:id/documentos-generados/:docId/descargar', auth, (req, res) => {
+    try {
+      const solicitudId = parseInt(req.params.id, 10);
+      const docId = parseInt(req.params.docId, 10);
+      if (Number.isNaN(solicitudId) || Number.isNaN(docId)) {
+        return res.status(400).json({ error: 'Identificadores inválidos' });
+      }
+      const gen = createDocGenerator();
+      const row = gen.obtenerDocumento(solicitudId, docId);
+      if (!row) return res.status(404).json({ error: 'Documento generado no encontrado para esta solicitud' });
+      if (!fs.existsSync(row.ruta_archivo)) {
+        return res.status(404).json({ error: 'Archivo físico no disponible en almacenamiento' });
+      }
+
+      const mime = row.tipo_documento === 'REGISTRO_EXCEL'
+        ? 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+        : 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+      const safeName = row.nombre_archivo.replace(/["\\\r\n]/g, '_');
+      res.setHeader('Content-Type', mime);
+      res.setHeader('Content-Disposition', `attachment; filename="${safeName}"`);
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Cache-Control', 'no-store');
+      fs.createReadStream(row.ruta_archivo).pipe(res);
+    } catch (error) {
+      res.status(error.statusCode || 500).json({ error: error.message });
+    }
+  });
+
+  router.post('/solicitudes/:id/documentos-generados/:docId/aprobar', auth, requiereRol('admin', 'supervisor'), (req, res) => {
+    try {
+      const solicitudId = parseInt(req.params.id, 10);
+      const docId = parseInt(req.params.docId, 10);
+      if (Number.isNaN(solicitudId) || Number.isNaN(docId)) {
+        return res.status(400).json({ error: 'Identificadores inválidos' });
+      }
+      const { justificacion } = req.body || {};
+      const gen = createDocGenerator();
+      const aprobado = gen.aprobarDocumento({
+        solicitudId,
+        docId,
+        aprobadoPor: req.user.email,
+        justificacion
+      });
+
+      if (aprobado.tipoDocumento === 'CERTIFICADO_WORD') {
+        solicitudesRepo.setCertificado(solicitudId, aprobado.rutaArchivo);
+      }
+
+      auditoriaRepo.registrar(
+        solicitudId,
+        'CERTIFICADO',
+        'DOCUMENTO_GENERADO_APROBADO',
+        `${req.user.email} aprobó de forma inmutable ${aprobado.tipoDocumento} v${aprobado.versionDocumento} (${aprobado.nombreArchivo})`,
+        'success',
+        req.user.id,
+        { docId: aprobado.id, versionDocumento: aprobado.versionDocumento, hashSha256: aprobado.hashSha256 }
+      );
+      emitUpdate(solicitudId, { descripcion: `Documento v${aprobado.versionDocumento} aprobado por ${req.user.email}` });
+
+      res.json({ exito: true, data: aprobado });
     } catch (error) {
       res.status(error.statusCode || 500).json({ error: error.message });
     }
