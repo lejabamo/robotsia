@@ -16,6 +16,7 @@ const { parseMultipartPdfUpload, isPdfBuffer } = require('../../utils/multipart-
 const { normalizeUtcTimestamp } = require('../../utils/time');
 const { normalizeSolicitudRecord } = require('../../utils/expediente-view-helpers');
 const { getIntegrationStatus, isRestrictedEnvironment } = require('../../config/integration-controls');
+const { ROLE_LABELS, PERMISSION_ROLES } = require('../middleware/auth');
 const {
   createSharedRepositoryFromDatabaseModule,
   resolveSolicitudDownloadDir,
@@ -139,6 +140,11 @@ function createExpedienteRouter({
   // =========================================================================
   router.get('/config/runtime', auth, (req, res) => {
     const intStatus = getIntegrationStatus();
+    const rol = req.user.rol;
+    const puedeOperar = PERMISSION_ROLES.OPERATE_TRAMITE.includes(rol);
+    const puedeVerDiagnostico = PERMISSION_ROLES.TECHNICAL_DIAGNOSTICS.includes(rol);
+    const puedeGestionarUsuarios = PERMISSION_ROLES.MANAGE_USERS.includes(rol);
+
     res.json({
       exito: true,
       data: {
@@ -155,16 +161,22 @@ function createExpedienteRouter({
           siaNavegacion: intStatus.siaNavegacion,
           siaCargaReal: intStatus.siaCargaReal,
           siaDryRun: intStatus.siaDryRun,
-          destinatariosPermitidosCount: intStatus.destinatariosPermitidosCount,
-          configWarnings: intStatus.configWarnings
+          destinatariosPermitidosCount: puedeVerDiagnostico ? intStatus.destinatariosPermitidosCount : undefined,
+          configWarnings: puedeVerDiagnostico ? intStatus.configWarnings : []
         },
         maxUploadFileMb: 25,
         maxUploadFiles: 50,
+        permisos: {
+          puedeOperar,
+          puedeVerDiagnostico,
+          puedeGestionarUsuarios
+        },
         usuario: {
           id: req.user.id,
           email: req.user.email,
           nombre: req.user.nombre,
-          rol: req.user.rol
+          rol,
+          rolLabel: ROLE_LABELS[rol] || rol
         }
       }
     });

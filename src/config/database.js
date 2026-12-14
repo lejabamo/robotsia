@@ -24,13 +24,13 @@ function initDatabase() {
   db.pragma('foreign_keys = ON');
 
   db.exec(`
-    -- Usuarios del sistema
+    -- Usuarios del sistema (RBAC institucional RC3: admin, ingeniero, operador + compatibilidad supervisor/visor)
     CREATE TABLE IF NOT EXISTS usuarios (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       nombre TEXT NOT NULL,
       email TEXT UNIQUE NOT NULL,
       password_hash TEXT NOT NULL,
-      rol TEXT NOT NULL DEFAULT 'visor' CHECK(rol IN ('admin','supervisor','visor')),
+      rol TEXT NOT NULL DEFAULT 'operador' CHECK(rol IN ('admin','ingeniero','operador','supervisor','visor')),
       activo INTEGER DEFAULT 1,
       ultimo_login DATETIME,
       created_at DATETIME DEFAULT CURRENT_TIMESTAMP
@@ -144,6 +144,73 @@ function initDatabase() {
       FOREIGN KEY (solicitud_id) REFERENCES solicitudes(id)
     );
 
+    -- AGENT-02: Documentos generados versionados (Word/Excel) — los aprobados son inmutables
+    CREATE TABLE IF NOT EXISTS documentos_generados (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      solicitud_id INTEGER NOT NULL,
+      expediente_id TEXT NOT NULL,
+      expediente_version INTEGER NOT NULL,
+      version_documento INTEGER NOT NULL,
+      tipo_documento TEXT NOT NULL CHECK(tipo_documento IN ('CERTIFICADO_WORD','REGISTRO_EXCEL')),
+      tipo_persona TEXT,
+      estado TEXT NOT NULL DEFAULT 'BORRADOR' CHECK(estado IN ('BORRADOR','APROBADO','SUPERADO')),
+      es_documento_prueba INTEGER NOT NULL DEFAULT 0,
+      plantilla_usada TEXT,
+      nombre_archivo TEXT NOT NULL,
+      ruta_archivo TEXT NOT NULL,
+      hash_sha256 TEXT NOT NULL,
+      tamano_bytes INTEGER NOT NULL DEFAULT 0,
+      datos_utilizados_json TEXT NOT NULL,
+      faltantes_json TEXT,
+      generado_por TEXT NOT NULL,
+      aprobado_por TEXT,
+      fecha_aprobacion DATETIME,
+      justificacion_aprobacion TEXT,
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      FOREIGN KEY (solicitud_id) REFERENCES solicitudes(id)
+    );
+
+    -- Correo institucional: Borradores de respuesta sujetos a aprobación humana obligatoria
+    CREATE TABLE IF NOT EXISTS borradores_respuesta (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      solicitud_id INTEGER NOT NULL,
+      version_borrador INTEGER NOT NULL DEFAULT 1,
+      destinatario TEXT NOT NULL,
+      asunto TEXT NOT NULL,
+      cuerpo TEXT NOT NULL,
+      adjuntos_json TEXT NOT NULL DEFAULT '[]',
+      estado TEXT NOT NULL DEFAULT 'BORRADOR' CHECK(estado IN ('BORRADOR','APROBADO','ENVIADO','BLOQUEADO','ERROR','DESCARTADO')),
+      creado_por TEXT NOT NULL,
+      aprobado_por TEXT,
+      fecha_aprobacion DATETIME,
+      enviado_por TEXT,
+      fecha_envio DATETIME,
+      message_id TEXT,
+      ultimo_error TEXT,
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      FOREIGN KEY (solicitud_id) REFERENCES solicitudes(id)
+    );
+
+    -- AGENT-03: Registro de artefactos OCR locales (caché por hash físico para evitar OCR repetitivo)
+    CREATE TABLE IF NOT EXISTS ocr_artefactos (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      hash_fisico_original TEXT UNIQUE NOT NULL,
+      hash_derivado_ocr TEXT,
+      ruta_derivado_ocr TEXT,
+      motor TEXT NOT NULL,
+      version_motor TEXT,
+      idioma TEXT NOT NULL DEFAULT 'spa',
+      total_paginas INTEGER NOT NULL DEFAULT 0,
+      paginas_procesadas_json TEXT NOT NULL DEFAULT '[]',
+      confianza_promedio REAL,
+      calidad TEXT NOT NULL CHECK(calidad IN ('OK','INSUFFICIENT','AMBIGUOUS','FAILED','SKIPPED')),
+      texto_por_pagina_json TEXT NOT NULL DEFAULT '[]',
+      duracion_ms INTEGER,
+      advertencias_json TEXT NOT NULL DEFAULT '[]',
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+    );
+
     -- Índices
     CREATE INDEX IF NOT EXISTS idx_solicitudes_estado ON solicitudes(estado);
     CREATE INDEX IF NOT EXISTS idx_solicitudes_contrato ON solicitudes(contrato);
@@ -152,6 +219,9 @@ function initDatabase() {
     CREATE INDEX IF NOT EXISTS idx_jobs_solicitud ON jobs(solicitud_id);
     CREATE INDEX IF NOT EXISTS idx_jobs_queue ON jobs(queue_name);
     CREATE INDEX IF NOT EXISTS idx_correos_proc_hash ON correos_procesados(mailbox, message_id_hash);
+    CREATE INDEX IF NOT EXISTS idx_docs_gen_sol ON documentos_generados(solicitud_id, tipo_documento, version_documento);
+    CREATE INDEX IF NOT EXISTS idx_borradores_sol ON borradores_respuesta(solicitud_id, estado);
+    CREATE INDEX IF NOT EXISTS idx_ocr_hash ON ocr_artefactos(hash_fisico_original);
   `);
 
   // Gestión segura de usuario administrador inicial:
@@ -190,6 +260,38 @@ function initDatabase() {
       `).run('Administrador', 'admin@sia.local', hash);
       log.info('Usuario admin de entorno aislado creado (admin@sia.local)');
     }
+  }
+
+  // Migración no destructiva de tabla usuarios si venía con CHECK legado (sin ingeniero/operador)
+  try {
+    const tbl = db.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name='usuarios'").get();
+    if (tbl && tbl.sql && !tbl.sql.includes("'operador'")) {
+      db.pragma('foreign_keys = OFF');
+      const migrateUsers = db.transaction(() => {
+        db.exec(`
+          CREATE TABLE usuarios_rc3 (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            nombre TEXT NOT NULL,
+            email TEXT UNIQUE NOT NULL,
+            password_hash TEXT NOT NULL,
+            rol TEXT NOT NULL DEFAULT 'operador' CHECK(rol IN ('admin','ingeniero','operador','supervisor','visor')),
+            activo INTEGER DEFAULT 1,
+            ultimo_login DATETIME,
+            created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+          );
+          INSERT INTO usuarios_rc3 (id, nombre, email, password_hash, rol, activo, ultimo_login, created_at)
+          SELECT id, nombre, email, password_hash, rol, activo, ultimo_login, created_at FROM usuarios;
+          DROP TABLE usuarios;
+          ALTER TABLE usuarios_rc3 RENAME TO usuarios;
+        `);
+      });
+      migrateUsers();
+      db.pragma('foreign_keys = ON');
+      log.info('Migración RBAC de tabla usuarios completada (admin/ingeniero/operador)');
+    }
+  } catch (err) {
+    db.pragma('foreign_keys = ON');
+    log.warn(`Migración de roles en usuarios omitida: ${err.message}`);
   }
 
   // Migración: agregar columnas cedula_nit, codigo_proceso y origen_documental si no existen
@@ -323,23 +425,39 @@ const auditoria = {
 
 // --- Usuarios ---
 const usuarios = {
-  crear(nombre, email, password, rol = 'visor') {
-    const hash = bcrypt.hashSync(password, 10);
+  crear(nombre, email, password, rol = 'operador') {
+    const hash = bcrypt.hashSync(password, 12);
     return getDb().prepare('INSERT INTO usuarios (nombre, email, password_hash, rol) VALUES (?, ?, ?, ?)')
-      .run(nombre, email, hash, rol);
+      .run(String(nombre).trim(), String(email).trim().toLowerCase(), hash, rol);
+  },
+
+  actualizarRolYEstado(id, { rol, activo, nombre }) {
+    const current = getDb().prepare('SELECT * FROM usuarios WHERE id = ?').get(id);
+    if (!current) return null;
+    const nextRol = rol || current.rol;
+    const nextActivo = activo !== undefined ? (activo ? 1 : 0) : current.activo;
+    const nextNombre = nombre ? String(nombre).trim() : current.nombre;
+    getDb().prepare('UPDATE usuarios SET nombre = ?, rol = ?, activo = ? WHERE id = ?')
+      .run(nextNombre, nextRol, nextActivo, id);
+    return usuarios.porId(id);
+  },
+
+  cambiarPassword(id, nuevaPassword) {
+    const hash = bcrypt.hashSync(nuevaPassword, 12);
+    getDb().prepare('UPDATE usuarios SET password_hash = ? WHERE id = ?').run(hash, id);
   },
 
   porEmail(email) {
-    return getDb().prepare('SELECT * FROM usuarios WHERE email = ? AND activo = 1').get(email);
+    return getDb().prepare('SELECT * FROM usuarios WHERE lower(email) = lower(?) AND activo = 1').get(String(email || '').trim());
   },
 
   porId(id) {
-    return getDb().prepare('SELECT id, nombre, email, rol, ultimo_login, created_at FROM usuarios WHERE id = ?').get(id);
+    return getDb().prepare('SELECT id, nombre, email, rol, activo, ultimo_login, created_at FROM usuarios WHERE id = ?').get(id);
   },
 
   verificarPassword(email, password) {
     // Impedir uso de credenciales de prueba en preproducción o producción
-    if (isRestrictedEnvironment() && email === 'admin@sia.local' && password === 'admin123') {
+    if (isRestrictedEnvironment() && String(email || '').trim().toLowerCase() === 'admin@sia.local' && password === 'admin123') {
       log.warn('Intento bloqueado de autenticación con credenciales de prueba en entorno restringido');
       return null;
     }
@@ -351,7 +469,7 @@ const usuarios = {
   },
 
   listar() {
-    return getDb().prepare('SELECT id, nombre, email, rol, activo, ultimo_login, created_at FROM usuarios').all();
+    return getDb().prepare('SELECT id, nombre, email, rol, activo, ultimo_login, created_at FROM usuarios ORDER BY id ASC').all();
   }
 };
 

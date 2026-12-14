@@ -18,7 +18,7 @@ const config = require('./config/env');
 const { initDatabase, getDb } = require('./config/database');
 const { testRedisConnection } = require('./config/redis');
 const { initQueues, getEstadoColas } = require('./queues/queue-manager');
-const { auth, generarToken, requiereRol } = require('./api/middleware/auth');
+const { auth, generarToken, requiereRol, ROLES_VALIDOS, PERMISSION_ROLES } = require('./api/middleware/auth');
 const { workflowLogger } = require('./utils/logger');
 const { FASES } = require('./queues/state-machine');
 const { generarCertificado, validarRequisitosDocumentos } = require('./certificate/generate');
@@ -41,9 +41,13 @@ const log = workflowLogger('SERVER');
 
 // Express app
 const app = express();
+if (process.env.TRUST_PROXY === 'true' || process.env.TRUST_PROXY === '1') {
+  app.set('trust proxy', 1);
+}
 const httpServer = createServer(app);
+const allowedOrigins = process.env.CORS_ORIGIN ? process.env.CORS_ORIGIN.split(',').map(s => s.trim()).filter(Boolean) : '*';
 const io = new SocketServer(httpServer, {
-  cors: { origin: '*', methods: ['GET', 'POST'] }
+  cors: { origin: allowedOrigins, methods: ['GET', 'POST', 'PATCH'] }
 });
 
 // ==========================================
@@ -52,7 +56,7 @@ const io = new SocketServer(httpServer, {
 app.use(helmet({
   contentSecurityPolicy: false // Necesario para el dashboard inline
 }));
-app.use(cors());
+app.use(cors({ origin: allowedOrigins }));
 app.use(express.json({ limit: '10mb' }));
 app.use(express.urlencoded({ extended: true }));
 
@@ -104,6 +108,78 @@ app.post('/api/auth/login', (req, res) => {
 app.get('/api/auth/me', auth, (req, res) => {
   const user = usuarios.porId(req.user.id);
   res.json({ exito: true, usuario: user });
+});
+
+// --- Gestión de Usuarios (exclusivo Administrador técnico) ---
+const DEMO_PASSWORDS_BLOCKED = new Set(['admin123', 'admin', 'password', '123456', '12345678', 'robotsia', 'changeme']);
+
+app.get('/api/usuarios', auth, requiereRol(...PERMISSION_ROLES.MANAGE_USERS), (req, res) => {
+  res.json({ exito: true, data: usuarios.listar() });
+});
+
+app.post('/api/usuarios', auth, requiereRol(...PERMISSION_ROLES.MANAGE_USERS), (req, res) => {
+  try {
+    const { nombre, email, password, rol = 'operador' } = req.body || {};
+    if (!nombre || !email || !password) {
+      return res.status(400).json({ error: 'Nombre, correo electrónico y contraseña son requeridos' });
+    }
+    if (!ROLES_VALIDOS.includes(rol)) {
+      return res.status(400).json({ error: `Rol inválido. Roles permitidos: ${ROLES_VALIDOS.join(', ')}` });
+    }
+    if (String(password).length < 12 || DEMO_PASSWORDS_BLOCKED.has(String(password).toLowerCase())) {
+      return res.status(400).json({ error: 'La contraseña debe tener mínimo 12 caracteres y no ser una clave de prueba' });
+    }
+    const normEmail = String(email).trim().toLowerCase();
+    if (usuarios.porEmail(normEmail)) {
+      return res.status(409).json({ error: 'Ya existe un usuario activo con ese correo electrónico' });
+    }
+    const created = usuarios.crear(nombre, normEmail, password, rol);
+    auditoria.registrar(
+      null,
+      'USUARIOS',
+      'USUARIO_CREADO',
+      `${req.user.email} creó el usuario ${normEmail} con rol ${rol}`,
+      'info',
+      req.user.id
+    );
+    res.status(201).json({ exito: true, usuario: usuarios.porId(created.lastInsertRowid) });
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
+app.patch('/api/usuarios/:id', auth, requiereRol(...PERMISSION_ROLES.MANAGE_USERS), (req, res) => {
+  try {
+    const targetId = parseInt(req.params.id, 10);
+    const { nombre, rol, activo, password } = req.body || {};
+    if (rol && !ROLES_VALIDOS.includes(rol)) {
+      return res.status(400).json({ error: `Rol inválido. Roles permitidos: ${ROLES_VALIDOS.join(', ')}` });
+    }
+    if (targetId === req.user.id && activo === false) {
+      return res.status(400).json({ error: 'No puede desactivar su propia cuenta de administrador' });
+    }
+    const updated = usuarios.actualizarRolYEstado(targetId, { nombre, rol, activo });
+    if (!updated) return res.status(404).json({ error: 'Usuario no encontrado' });
+
+    if (password) {
+      if (String(password).length < 12 || DEMO_PASSWORDS_BLOCKED.has(String(password).toLowerCase())) {
+        return res.status(400).json({ error: 'La contraseña debe tener mínimo 12 caracteres y no ser una clave de prueba' });
+      }
+      usuarios.cambiarPassword(targetId, password);
+    }
+
+    auditoria.registrar(
+      null,
+      'USUARIOS',
+      'USUARIO_ACTUALIZADO',
+      `${req.user.email} actualizó usuario #${targetId} (rol=${updated.rol}, activo=${updated.activo})`,
+      'info',
+      req.user.id
+    );
+    res.json({ exito: true, usuario: updated });
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
 });
 
 // --- Solicitudes ---
@@ -251,8 +327,8 @@ app.post('/api/supervision/decidir', auth, async (req, res) => {
       return res.status(400).json({ error: 'solicitudId, puntoControl y decision son requeridos' });
     }
 
-    if (!['admin', 'supervisor'].includes(req.user.rol)) {
-      return res.status(403).json({ error: 'Solo supervisores y administradores pueden aprobar' });
+    if (!['admin', 'ingeniero', 'operador', 'supervisor'].includes(req.user.rol)) {
+      return res.status(403).json({ error: 'Su rol no tiene permisos para registrar decisiones de supervisión' });
     }
 
     supervisiones.registrar(solicitudId, puntoControl, decision, req.user.id, comentario || '');
@@ -422,11 +498,50 @@ app.post('/api/solicitudes/:id/validar-requisitos', auth, async (req, res) => {
   }
 });
 
-// --- Colas ---
-app.get('/api/colas', auth, async (req, res) => {
+// --- Colas (acceso técnico: admin / ingeniero) ---
+app.get('/api/colas', auth, requiereRol(...PERMISSION_ROLES.TECHNICAL_DIAGNOSTICS), async (req, res) => {
   try {
     const estado = await getEstadoColas();
     res.json({ exito: true, data: estado });
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
+// --- Diagnóstico Técnico (prohibido para operador/visor — sin secretos) ---
+app.get('/api/diagnostico', auth, requiereRol(...PERMISSION_ROLES.TECHNICAL_DIAGNOSTICS), async (req, res) => {
+  try {
+    const { getIntegrationStatus } = require('./config/integration-controls');
+    const colas = await getEstadoColas().catch(() => ({}));
+    const integraciones = getIntegrationStatus();
+    const db = getDb();
+    res.json({
+      exito: true,
+      data: {
+        version: pkg.version || '2.1.0-rc3-feature-complete',
+        entorno: integraciones.entorno,
+        integraciones,
+        configuracionNoSensible: {
+          imapHostConfigurado: Boolean(process.env.IMAP_HOST),
+          imapAuthMode: process.env.IMAP_AUTH_MODE || 'password',
+          imapReadOnly: process.env.IMAP_READ_ONLY !== 'false',
+          smtpHostConfigurado: Boolean(process.env.SMTP_HOST),
+          smtpAuthMode: process.env.SMTP_AUTH_MODE || 'password',
+          secopEntidad: process.env.SECOP_ENTITY_NAME || 'GOBERNACIÓN DEL CAUCA',
+          siaDryRun: integraciones.siaDryRun,
+          ocrHabilitado: process.env.DISABLE_LOCAL_OCR !== 'true'
+        },
+        baseDatos: {
+          integrity: db.pragma('integrity_check', { simple: true }),
+          solicitudes: db.prepare('SELECT count(*) c FROM solicitudes').get().c,
+          expedientes: db.prepare('SELECT count(*) c FROM expedientes_sia').get().c,
+          documentosGenerados: db.prepare('SELECT count(*) c FROM documentos_generados').get().c,
+          borradoresRespuesta: db.prepare('SELECT count(*) c FROM borradores_respuesta').get().c,
+          artefactosOcr: db.prepare('SELECT count(*) c FROM ocr_artefactos').get().c
+        },
+        colas
+      }
+    });
   } catch (error) {
     res.status(500).json({ error: error.message });
   }
