@@ -93,10 +93,11 @@ jobs:
               "PRIVATE_KEY": r"-----BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY-----",
               "DEV_PATH": r"C:[\\/]+Users[\\/]+jefes|/Users/jefes|OneDrive[\\/]+Desktop",
           }
-          skip_ext = (".png", ".jpg", ".jpeg", ".docx", ".xlsx", ".pdf", ".ico", ".mjs", ".woff", ".woff2")
+          skip_ext = (".png", ".jpg", ".jpeg", ".docx", ".xlsx", ".pptx", ".pdf", ".ico", ".mjs", ".woff", ".woff2")
+          allow_guards = {"scripts/package-delivery.js", ".github/workflows/ci.yml"}
           errors = []
           for f in files:
-              if f.lower().endswith(skip_ext) or "vendor/" in f.lower() or f == "scripts/package-delivery.js":
+              if f.lower().endswith(skip_ext) or "vendor/" in f.lower() or f in allow_guards:
                   continue
               try:
                   txt = open(f, encoding="utf-8", errors="ignore").read()
