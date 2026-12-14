@@ -5,11 +5,28 @@ const { leerCorreos, marcarComoLeido } = require('../services/email-service');
 const { extraerDatosCorreo, esSolicitudCertificado } = require('../ai/extractor');
 const { solicitudes, auditoria } = require('../config/database');
 const { transicionar, emitirEvento } = require('../queues/queue-manager');
+const { evaluateEmailImapAccess } = require('../config/integration-controls');
 const { workflowLogger } = require('../utils/logger');
 
 const log = workflowLogger('WF-01-EMAIL');
 
-async function procesarRevisionCorreo(job) {
+async function procesarRevisionCorreo(job, deps = {}) {
+  const auditoriaRepo = deps.auditoria || auditoria;
+  const imapAccess = evaluateEmailImapAccess();
+  if (!imapAccess.allowed) {
+    log.warn(`🚫 Revisión de correo bloqueada (${imapAccess.code}): ${imapAccess.reason}`);
+    if (auditoriaRepo && typeof auditoriaRepo.registrar === 'function') {
+      auditoriaRepo.registrar(
+        null,
+        'EMAIL_IMAP',
+        'INTEGRACION_DESHABILITADA',
+        `Lectura IMAP bloqueada (${imapAccess.code}): ${imapAccess.reason}`,
+        'warn'
+      );
+    }
+    return { procesados: 0, bloqueado: true, integracionDeshabilitada: true, motivo: imapAccess.code };
+  }
+
   log.info('Revisando correos nuevos...');
 
   const correos = await leerCorreos({

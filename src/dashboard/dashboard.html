@@ -502,6 +502,31 @@
       padding: 6px 12px; border-radius: 999px; font-size: 0.82rem; font-weight: 700;
       background: #f3e8ff; color: #6b21a8; border: 1px solid #d8b4fe;
     }
+    .env-banner {
+      display: none;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 8px 10px;
+      padding: 10px 2.25rem;
+      background: #fff7ed;
+      border-bottom: 1.5px solid var(--cauca-orange-border);
+      font-size: 0.82rem;
+    }
+    .env-banner.visible { display: flex; }
+    .env-banner-tag {
+      display: inline-flex; align-items: center; gap: 5px;
+      padding: 4px 10px; border-radius: 6px; font-weight: 800; letter-spacing: 0.3px;
+      background: var(--cauca-orange); color: #ffffff; text-transform: uppercase; font-size: 0.76rem;
+    }
+    .int-chip {
+      display: inline-flex; align-items: center; gap: 4px;
+      padding: 3px 9px; border-radius: 999px; font-weight: 700; font-size: 0.76rem;
+      border: 1px solid var(--border-2); background: #ffffff; color: var(--text-2);
+    }
+    .int-chip.off { background: #f3f4f6; color: #4b5563; border-color: #d1d5db; }
+    .int-chip.on { background: var(--success-dim); color: var(--success); border-color: #bbf7d0; }
+    .int-chip.lock { background: #f3e8ff; color: #6b21a8; border-color: #d8b4fe; }
+    .int-chip.dry { background: var(--gov-blue-soft); color: var(--gov-blue-dark); border-color: var(--gov-blue-border); }
     .exp-header {
       background: #ffffff; border: 1px solid var(--border); border-top: 4px solid var(--gov-blue);
       border-radius: var(--radius); padding: 1.5rem; margin-bottom: 1.5rem; box-shadow: var(--shadow-sm);
@@ -918,15 +943,16 @@
       <div class="entity-kicker">Gobernación del Cauca</div>
       <h2>Secretaría de Educación y Cultura</h2>
       <p class="subtitle">Sistema de Certificación SIA Observa</p>
+      <div id="loginEnvNotice" style="display:none;text-align:center;margin-bottom:1rem;padding:8px 12px;border-radius:8px;background:#fff7ed;border:1px solid var(--cauca-orange-border);color:var(--cauca-orange-dark);font-size:0.84rem;font-weight:700"></div>
       <div id="loginError" class="login-error"></div>
       <form onsubmit="event.preventDefault(); login();">
         <div class="form-group">
           <label for="loginEmail">Correo electrónico</label>
-          <input type="email" id="loginEmail" class="form-control" placeholder="admin@sia.local" value="admin@sia.local" autocomplete="username">
+          <input type="email" id="loginEmail" class="form-control" placeholder="usuario@cauca.gov.co" autocomplete="username">
         </div>
         <div class="form-group">
           <label for="loginPassword">Contraseña</label>
-          <input type="password" id="loginPassword" class="form-control" placeholder="••••••••" value="admin123" autocomplete="current-password">
+          <input type="password" id="loginPassword" class="form-control" placeholder="••••••••" autocomplete="current-password">
         </div>
         <button type="submit" class="btn btn-primary" style="width:100%;min-height:50px;margin-top:0.5rem;font-size:1.05rem;font-weight:700">
           Iniciar Sesión
@@ -980,6 +1006,7 @@
           <button id="btnNuevaSolicitud" class="btn btn-primary" onclick="abrirModalNuevaSolicitud()" style="display:none">➕ Nueva Solicitud</button>
         </div>
       </div>
+      <div id="preprodStatusBar" class="env-banner" aria-label="Estado de entorno e integraciones"></div>
       <div class="content" id="contentArea">
         <!-- Content loaded dynamically -->
       </div>

@@ -8,6 +8,7 @@ const bcrypt = require('bcryptjs');
 const path = require('path');
 const fs = require('fs');
 const config = require('./env');
+const { isRestrictedEnvironment, resolveAppEnvironment } = require('./integration-controls');
 const { workflowLogger } = require('../utils/logger');
 
 const log = workflowLogger('DATABASE');
@@ -138,8 +139,34 @@ function initDatabase() {
     CREATE INDEX IF NOT EXISTS idx_jobs_queue ON jobs(queue_name);
   `);
 
-  // Crear usuario admin por defecto ÚNICAMENTE fuera de producción (jamás en despliegue institucional)
-  if (process.env.NODE_ENV !== 'production') {
+  // Gestión segura de usuario administrador inicial:
+  // - En preprod / production: JAMÁS crear credenciales demo (admin@sia.local / admin123).
+  //   Solo permite bootstrap explícito mediante PREPROD_ADMIN_EMAIL y PREPROD_ADMIN_PASSWORD (>=12 chars, no demo).
+  // - En entornos aislados / dev: mantiene usuario demo local de pruebas.
+  const DEMO_PASSWORDS = new Set(['admin123', 'admin', 'password', '123456', '12345678', 'robotsia', 'changeme']);
+  if (isRestrictedEnvironment()) {
+    const envLabel = resolveAppEnvironment();
+    const bootstrapEmail = String(process.env.PREPROD_ADMIN_EMAIL || '').trim().toLowerCase();
+    const bootstrapPass = String(process.env.PREPROD_ADMIN_PASSWORD || '');
+    const bootstrapName = String(process.env.PREPROD_ADMIN_NAME || 'Administrador Preproducción').trim();
+
+    if (bootstrapEmail && bootstrapPass) {
+      if (bootstrapEmail === 'admin@sia.local' || bootstrapPass.length < 12 || DEMO_PASSWORDS.has(bootstrapPass.toLowerCase())) {
+        log.error(`Modo ${envLabel}: credenciales bootstrap rechazadas por política de seguridad (no se permiten credenciales demo ni contraseñas < 12 caracteres)`);
+      } else {
+        const exists = db.prepare('SELECT id FROM usuarios WHERE email = ?').get(bootstrapEmail);
+        if (!exists) {
+          const hash = bcrypt.hashSync(bootstrapPass, 12);
+          db.prepare(`
+            INSERT INTO usuarios (nombre, email, password_hash, rol) VALUES (?, ?, ?, 'admin')
+          `).run(bootstrapName, bootstrapEmail, hash);
+          log.info(`Modo ${envLabel}: usuario administrador inicial aprovisionado (${bootstrapEmail})`);
+        }
+      }
+    } else {
+      log.info(`Modo ${envLabel}: credenciales de prueba por defecto deshabilitadas (sin bootstrap configurado)`);
+    }
+  } else {
     const adminExists = db.prepare('SELECT id FROM usuarios WHERE email = ?').get('admin@sia.local');
     if (!adminExists) {
       const hash = bcrypt.hashSync('admin123', 10);
@@ -148,8 +175,6 @@ function initDatabase() {
       `).run('Administrador', 'admin@sia.local', hash);
       log.info('Usuario admin de entorno aislado creado (admin@sia.local)');
     }
-  } else {
-    log.info('Modo producción: las credenciales de prueba por defecto están deshabilitadas');
   }
 
   // Migración: agregar columnas cedula_nit, codigo_proceso y origen_documental si no existen

@@ -6,6 +6,8 @@ yarn-error.log
 # Variables de entorno (NUNCA subir al repo)
 .env
 .env.local
+.env.preprod
+.env.production
 .env.*.local
 
 # Credenciales (NUNCA subir al repo)

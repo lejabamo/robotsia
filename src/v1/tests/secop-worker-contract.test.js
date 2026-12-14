@@ -11,8 +11,22 @@ jest.mock('../../config/database', () => ({
 }));
 
 describe('Contrato de Retorno SECOP Worker', () => {
+  let prevBlock;
+  let prevEnableSecop;
+
   beforeEach(() => {
     jest.clearAllMocks();
+    prevBlock = process.env.BLOCK_EXTERNAL_INTEGRATIONS;
+    prevEnableSecop = process.env.ENABLE_SECOP_INTEGRATION;
+    process.env.BLOCK_EXTERNAL_INTEGRATIONS = 'false';
+    process.env.ENABLE_SECOP_INTEGRATION = 'true';
+  });
+
+  afterEach(() => {
+    if (prevBlock === undefined) delete process.env.BLOCK_EXTERNAL_INTEGRATIONS;
+    else process.env.BLOCK_EXTERNAL_INTEGRATIONS = prevBlock;
+    if (prevEnableSecop === undefined) delete process.env.ENABLE_SECOP_INTEGRATION;
+    else process.env.ENABLE_SECOP_INTEGRATION = prevEnableSecop;
   });
 
   it('debe interpretar correctamente el resultado simulado con la propiedad descargasExitosas', async () => {
@@ -48,7 +62,11 @@ describe('Contrato de Retorno SECOP Worker', () => {
 
     // Verificar que el worker haya llamado a transicionar con 'descarga_completada' y NO haya lanzado error
     expect(queueManager.transicionar).toHaveBeenCalledWith(9, 'descargando_secop');
-    expect(queueManager.transicionar).toHaveBeenCalledWith(9, 'descarga_completada');
+    expect(queueManager.transicionar).toHaveBeenCalledWith(
+      9,
+      'descarga_completada',
+      expect.objectContaining({ detenerTrasAnalisis: true })
+    );
   });
 
   it('debe lanzar error formateado correctamente si exito es false', async () => {

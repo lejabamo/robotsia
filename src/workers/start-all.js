@@ -10,6 +10,7 @@ const { Worker } = require('bullmq');
 const { getRedisConnection } = require('../config/redis');
 const { initDatabase, solicitudes, auditoria } = require('../config/database');
 const { transicionar, emitirEvento, initQueues } = require('../queues/queue-manager');
+const { evaluateEmailImapAccess, getIntegrationStatus } = require('../config/integration-controls');
 const { workflowLogger } = require('../utils/logger');
 
 const log = workflowLogger('WORKERS');
@@ -108,11 +109,14 @@ async function startAllWorkers() {
   crearWorker('send-contractor',        procesarEnvioContratista,  1);
 
   log.info(`✅ ${workers.length} workers activos`);
+  const intStatus = getIntegrationStatus();
+  log.info(`🛡️ Política de integraciones (${intStatus.entorno}): bloqueoMaestro=${intStatus.bloqueoMaestro}, emailImap=${intStatus.emailImap}, emailSmtp=${intStatus.emailSmtp}, secop=${intStatus.secop}, siaNavegacion=${intStatus.siaNavegacion}, siaCargaReal=${intStatus.siaCargaReal}, siaDryRun=${intStatus.siaDryRun}, allowlist=${intStatus.destinatariosPermitidosCount}`);
   log.info('=== Workers listos. Esperando jobs... ===');
 
-  // Programar revisión periódica de correos (cada 5 min) salvo deshabilitación explícita
-  if (process.env.DISABLE_EMAIL_POLLING === 'true') {
-    log.info('📧 Revisión automática de correos deshabilitada por configuración (DISABLE_EMAIL_POLLING=true)');
+  // Programar revisión periódica de correos ÚNICAMENTE si Gmail IMAP está explícitamente habilitado y sin bloqueo maestro
+  const imapCheck = evaluateEmailImapAccess();
+  if (!imapCheck.allowed) {
+    log.info(`📧 Revisión automática de correos deshabilitada (${imapCheck.code}): ${imapCheck.reason}`);
   } else {
     setupEmailPolling();
   }

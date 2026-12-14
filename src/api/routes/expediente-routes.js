@@ -15,6 +15,7 @@ const crypto = require('crypto');
 const { parseMultipartPdfUpload, isPdfBuffer } = require('../../utils/multipart-pdf');
 const { normalizeUtcTimestamp } = require('../../utils/time');
 const { normalizeSolicitudRecord } = require('../../utils/expediente-view-helpers');
+const { getIntegrationStatus, isRestrictedEnvironment } = require('../../config/integration-controls');
 const {
   createSharedRepositoryFromDatabaseModule,
   resolveSolicitudDownloadDir,
@@ -117,15 +118,46 @@ function createExpedienteRouter({
   }
 
   // =========================================================================
-  // 1. Configuración de runtime segura (modo aislado, límites, rol)
+  // 0. Configuración pública mínima para pantalla de login (cero secretos)
   // =========================================================================
-  router.get('/config/runtime', auth, (req, res) => {
+  router.get('/config/public', (req, res) => {
+    const status = getIntegrationStatus();
+    const restringido = isRestrictedEnvironment();
     res.json({
       exito: true,
       data: {
-        integracionesExternasBloqueadas: process.env.BLOCK_EXTERNAL_INTEGRATIONS === 'true',
+        entorno: status.entorno,
+        esPreproduccion: status.entorno === 'preprod',
+        mostrarCredencialesDemo: !restringido,
+        bloqueoMaestro: status.bloqueoMaestro
+      }
+    });
+  });
+
+  // =========================================================================
+  // 1. Configuración de runtime segura (entorno, controles granulares reales, rol)
+  // =========================================================================
+  router.get('/config/runtime', auth, (req, res) => {
+    const intStatus = getIntegrationStatus();
+    res.json({
+      exito: true,
+      data: {
+        entorno: intStatus.entorno,
+        esPreproduccion: intStatus.entorno === 'preprod',
+        integracionesExternasBloqueadas: intStatus.bloqueoMaestro,
         simulationMode: process.env.SIMULATION_MODE === 'true',
-        emailPollingDeshabilitado: process.env.DISABLE_EMAIL_POLLING === 'true',
+        emailPollingDeshabilitado: !intStatus.emailImap,
+        integraciones: {
+          bloqueoMaestro: intStatus.bloqueoMaestro,
+          emailImap: intStatus.emailImap,
+          emailSmtp: intStatus.emailSmtp,
+          secop: intStatus.secop,
+          siaNavegacion: intStatus.siaNavegacion,
+          siaCargaReal: intStatus.siaCargaReal,
+          siaDryRun: intStatus.siaDryRun,
+          destinatariosPermitidosCount: intStatus.destinatariosPermitidosCount,
+          configWarnings: intStatus.configWarnings
+        },
         maxUploadFileMb: 25,
         maxUploadFiles: 50,
         usuario: {

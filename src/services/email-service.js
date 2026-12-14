@@ -21,6 +21,7 @@ const nodemailer = require('nodemailer');
 const path = require('path');
 const fs = require('fs');
 const config = require('../config/env');
+const { evaluateEmailSmtpAccess, evaluateEmailImapAccess } = require('../config/integration-controls');
 const { workflowLogger } = require('../utils/logger');
 
 const log = workflowLogger('EMAIL');
@@ -45,8 +46,8 @@ function getTransporter() {
   const smtpUser = process.env.SMTP_USER || process.env.IMAP_USER || '';
   const smtpPass = process.env.SMTP_PASS || process.env.IMAP_PASS || '';
 
-  if (process.env.BLOCK_EXTERNAL_INTEGRATIONS === 'true' && smtpHost !== 'mailpit' && smtpHost !== 'localhost') {
-    throw new Error(`Envío SMTP externo bloqueado en modo aislado (host: ${smtpHost})`);
+  if (process.env.BLOCK_EXTERNAL_INTEGRATIONS !== 'false' && smtpHost !== 'mailpit' && smtpHost !== 'localhost') {
+    throw new Error(`Envío SMTP externo bloqueado por interruptor maestro (host: ${smtpHost})`);
   }
 
   if (smtpHost === 'mailpit' || smtpHost === 'localhost') {
@@ -104,13 +105,22 @@ async function enviarCorreo(options = {}) {
   const html = options.html || false;
   const adjuntos = options.adjuntos || options.attachments || [];
 
-  log.info(`Enviando correo a ${to}: "${subject}"`);
+  const smtpDecision = evaluateEmailSmtpAccess(to);
+  if (!smtpDecision.allowed) {
+    log.warn(`🚫 Envío SMTP bloqueado (${smtpDecision.code}): ${smtpDecision.reason}`);
+    const err = new Error(`SMTP_BLOCKED:${smtpDecision.code} — ${smtpDecision.reason}`);
+    err.code = smtpDecision.code;
+    err.blocked = true;
+    throw err;
+  }
+
+  log.info(`Enviando correo autorizado a ${smtpDecision.targets.join(', ')}: "${subject}"`);
 
   // Modo simulador completo (sin red), a menos que estemos usando Mailpit localmente
   const smtpHost = process.env.SMTP_HOST || 'localhost';
   if (process.env.SIMULATION_MODE === 'true' && smtpHost !== 'mailpit' && smtpHost !== 'localhost') {
-    log.info(`[SIMULADOR] Correo simulado exitosamente a ${to}`);
-    return { exito: true, messageId: `sim-${Date.now()}`, to, subject };
+    log.info(`[SIMULADOR] Correo simulado a destinatario en lista blanca`);
+    return { exito: true, simulado: true, messageId: `sim-${Date.now()}`, to, subject };
   }
 
   const mail = getTransporter();
@@ -163,6 +173,12 @@ async function enviarCorreo(options = {}) {
  * @returns {Promise<Array>} Lista de correos
  */
 async function leerCorreos({ query = 'is:unread', maxResults = 10 } = {}) {
+  const imapDecision = evaluateEmailImapAccess();
+  if (!imapDecision.allowed) {
+    log.warn(`🚫 Lectura de correo bloqueada (${imapDecision.code}): ${imapDecision.reason}`);
+    return [];
+  }
+
   if (process.env.SIMULATION_MODE === 'true') {
     log.info('[SIMULADOR] Sin correos entrantes (modo simulador activo)');
     return [];
@@ -170,16 +186,11 @@ async function leerCorreos({ query = 'is:unread', maxResults = 10 } = {}) {
 
   const smtpHost = process.env.SMTP_HOST || 'mailpit';
 
-  if (process.env.BLOCK_EXTERNAL_INTEGRATIONS === 'true' && smtpHost !== 'mailpit' && smtpHost !== 'localhost') {
-    log.warn(`[ISOLATED] Lectura de correo externo bloqueada en modo aislado (host: ${smtpHost})`);
-    return [];
-  }
-
   if (smtpHost === 'mailpit' || smtpHost === 'localhost') {
     return leerCorreosMailpit(maxResults);
   }
 
-  // En producción con Gmail API
+  // En producción/preprod con Gmail IMAP
   return leerCorreosGmail({ query, maxResults });
 }
 
@@ -224,37 +235,38 @@ async function leerCorreosMailpit(maxResults = 10) {
  * Requiere GOOGLE_SERVICE_ACCOUNT_KEY o credenciales OAuth2 en .env
  */
 async function leerCorreosGmail({ query = 'UNSEEN', maxResults = 10 }) {
-  if (process.env.BLOCK_EXTERNAL_INTEGRATIONS === 'true' || process.env.SIMULATION_MODE === 'true') {
-    log.warn('[ISOLATED] Lectura IMAP institucional bloqueada en entorno aislado');
+  const imapDecision = evaluateEmailImapAccess();
+  if (!imapDecision.allowed || process.env.SIMULATION_MODE === 'true') {
+    log.warn(`🚫 Lectura IMAP Gmail bloqueada (${imapDecision.code || 'SIMULATION_MODE'})`);
     return [];
   }
 
   const imap = require('imap-simple');
   const simpleParser = require('mailparser').simpleParser;
 
-  const config = {
+  const imapConfig = {
     imap: {
       user: process.env.IMAP_USER,
       password: process.env.IMAP_PASS,
-      host: 'imap.gmail.com',
-      port: 993,
+      host: process.env.IMAP_HOST || 'imap.gmail.com',
+      port: parseInt(process.env.IMAP_PORT || '993'),
       tls: true,
       tlsOptions: { rejectUnauthorized: process.env.IMAP_REJECT_UNAUTHORIZED === 'false' ? false : true },
       authTimeout: parseInt(process.env.IMAP_AUTH_TIMEOUT_MS || '30000')
     }
   };
 
-  if (!config.imap.user || !config.imap.password) {
-    log.warn('Credenciales IMAP no configuradas en .env. Omitiendo lectura.');
+  if (!imapConfig.imap.user || !imapConfig.imap.password) {
+    log.warn('Credenciales IMAP no configuradas en entorno. Omitiendo lectura.');
     return [];
   }
 
   try {
-    const connection = await imap.connect(config);
+    const connection = await imap.connect(imapConfig);
     await connection.openBox('INBOX');
 
-    // Usamos el 'query' como un criterio de búsqueda de IMAP, por defecto UNSEEN
-    const searchCriteria = [query, ['FROM', 'leonardo.bastidas@cauca.gov.co']];
+    const fromFilter = String(process.env.IMAP_FROM_FILTER || '').trim();
+    const searchCriteria = fromFilter ? [query, ['FROM', fromFilter]] : [query];
     const fetchOptions = {
       bodies: [''], // Fetch the entire email
       markSeen: false, // No marcamos como leído hasta que se procese con éxito
@@ -294,7 +306,8 @@ async function leerCorreosGmail({ query = 'UNSEEN', maxResults = 10 }) {
  * Marca un correo como leído (solo aplica en Gmail API).
  */
 async function marcarComoLeido(messageId) {
-  if (process.env.BLOCK_EXTERNAL_INTEGRATIONS === 'true' || process.env.SIMULATION_MODE === 'true') {
+  const imapDecision = evaluateEmailImapAccess();
+  if (!imapDecision.allowed || process.env.SIMULATION_MODE === 'true') {
     return;
   }
 

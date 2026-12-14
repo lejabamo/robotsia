@@ -18,14 +18,10 @@ const fs = require('fs');
 require('dotenv').config();
 
 const { conReintentos, esperar } = require('../utils/helpers');
+const { evaluateSecopAccess } = require('../config/integration-controls');
 const { workflowLogger } = require('../utils/logger');
 
 const log = workflowLogger('WF-02');
-
-// Configuración
-const SECOP_URL = process.env.SECOP_URL || 'https://community.secop.gov.co/';
-const SECOP_USER = process.env.SECOP_USER;
-const SECOP_PASSWORD = process.env.SECOP_PASSWORD;
 const SCREENSHOTS_DIR = path.join(__dirname, '../../screenshots');
 
 /**
@@ -39,9 +35,18 @@ const SCREENSHOTS_DIR = path.join(__dirname, '../../screenshots');
  * @returns {Promise<Object>} Rutas de los archivos descargados
  */
 async function descargarDocumentosSecop(codigoContrato, outputDir, options = {}) {
-  if (process.env.BLOCK_EXTERNAL_INTEGRATIONS === 'true' || process.env.SIMULATION_MODE === 'true') {
-    log.warn(`[ISOLATED] Conexión externa a SECOP II bloqueada para contrato ${codigoContrato}`);
-    throw new Error('Integración externa SECOP II bloqueada en entorno aislado');
+  const secopAccess = evaluateSecopAccess();
+  if (!secopAccess.allowed || process.env.SIMULATION_MODE === 'true') {
+    const code = !secopAccess.allowed ? secopAccess.code : 'SIMULATION_MODE';
+    log.warn(`🚫 Conexión externa a SECOP II bloqueada (${code}) para contrato ${codigoContrato}`);
+    throw new Error(`Integración externa SECOP II bloqueada (${code})`);
+  }
+
+  const SECOP_URL = process.env.SECOP_URL || 'https://community.secop.gov.co/';
+  const SECOP_USER = process.env.SECOP_USER || '';
+  const SECOP_PASSWORD = process.env.SECOP_PASSWORD || '';
+  if (!SECOP_USER || !SECOP_PASSWORD) {
+    throw new Error('SECOP_CREDENTIALS_MISSING: Configure SECOP_USER y SECOP_PASSWORD en el entorno antes de conectar a SECOP II');
   }
 
   const { headless = true, timeout = 60000 } = options;
@@ -63,6 +68,7 @@ async function descargarDocumentosSecop(codigoContrato, outputDir, options = {})
   });
 
   const page = await context.newPage();
+  let workPage = page;
   page.on('response', response => {
     const url = response.url();
     if (response.status() >= 400 || url.includes('Search') || url.includes('Login') || url.includes('CompanySelectedIndexChanged') || url.includes('ChooseInformation')) {
@@ -245,7 +251,7 @@ async function descargarDocumentosSecop(codigoContrato, outputDir, options = {})
         
         if (await detalleLink.count() === 0) {
             log.error("No se encontró el enlace Detalle para el contrato.");
-            process.exit(1);
+            throw new Error(`No se encontró el enlace Detalle en SECOP II para el contrato ${codigoContrato}`);
         }
         
         diagInfo.href = await detalleLink.getAttribute('href');
@@ -261,6 +267,7 @@ async function descargarDocumentosSecop(codigoContrato, outputDir, options = {})
         await page.waitForTimeout(5000); 
         
         let activePage = results[0] || page;
+        workPage = activePage;
         
         diagInfo.url_despues = activePage.url();
         diagInfo.title_despues = await activePage.title();
@@ -297,17 +304,17 @@ async function descargarDocumentosSecop(codigoContrato, outputDir, options = {})
     let documentosFallidos = 0;
 
     try {
-      log.info("Navegando a la sección 'Ejecución del contrato'...");
-      const stepDiv7 = page.locator('#stepDiv_7');
-      const navPromise = page.waitForNavigation({ waitUntil: 'domcontentloaded', timeout: 25000 }).catch(() => null);
+      log.info("Navegando a la sección 'Ejecución del contrato' (modo solo lectura)...");
+      const stepDiv7 = workPage.locator('#stepDiv_7');
+      const navPromise = workPage.waitForNavigation({ waitUntil: 'domcontentloaded', timeout: 25000 }).catch(() => null);
       
       await stepDiv7.click({ force: true });
       await navPromise;
-      await page.waitForTimeout(5000); // Esperar que el panel y las tablas existan
+      await workPage.waitForTimeout(5000); // Esperar que el panel y las tablas existan
       log.info("Sección de Ejecución del contrato abierta.");
       
-      // Buscar todos los enlaces que comiencen con lnkDownloadExecutionDocument_
-      const downloadLinks = page.locator('[id^="lnkDownloadExecutionDocument_"]');
+      // Buscar únicamente enlaces de descarga de solo lectura (lnkDownloadExecutionDocument_)
+      const downloadLinks = workPage.locator('[id^="lnkDownloadExecutionDocument_"]');
       const count = await downloadLinks.count();
       documentosEncontrados = count;
       log.info(`Se encontraron ${count} documentos para descargar.`);
@@ -322,7 +329,7 @@ async function descargarDocumentosSecop(codigoContrato, outputDir, options = {})
         log.info(`Intentando descargar documento ${index}...`);
         try {
           // Promise para el evento de descarga
-          const downloadPromise = page.waitForEvent('download', { timeout: 30000 });
+          const downloadPromise = workPage.waitForEvent('download', { timeout: 30000 });
           await link.click({ force: true });
           const download = await downloadPromise;
           

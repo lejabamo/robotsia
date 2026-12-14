@@ -13,6 +13,7 @@ const path = require('path');
 const { cargarDocumentosSIA } = require('../playwright/sia-upload');
 const database = require('../config/database');
 const queueManager = require('../queues/queue-manager');
+const { evaluateSiaAccess } = require('../config/integration-controls');
 const {
   evaluarGateCargaSia,
   createSharedRepositoryFromDatabaseModule,
@@ -109,36 +110,50 @@ async function procesarCargaSIA(job, deps = {}) {
     };
   }
 
-  // 4. Guarda verificable de aislamiento externo (impide llamadas reales a SIA Observa y evita reintentos infinitos)
-  if (!uploadsAdapter && process.env.BLOCK_EXTERNAL_INTEGRATIONS === 'true') {
-    auditoriaRepo.registrar(
-      solicitudId,
-      'CARGA_SIA',
-      'INTEGRACION_DESHABILITADA',
-      `Expediente ${gate.expedienteId} (v${gate.versionConcurrencia}) autorizado por ${gate.autorizacion?.responsable || 'supervisor'}, pero la carga externa en SIA Observa está deshabilitada por configuración (BLOCK_EXTERNAL_INTEGRATIONS=true).`,
-      'warn',
-      null,
-      {
+  // 4. Control granular Fail-Closed de acceso a SIA Observa:
+  //    - BLOCK_EXTERNAL_INTEGRATIONS prevalece sobre todo.
+  //    - ENABLE_SIA_INTEGRATION (navegación) NO autoriza carga real.
+  //    - SIA_DRY_RUN=true impide cualquier mutación remota y jamás marca carga_completada.
+  //    - Solo ENABLE_SIA_INTEGRATION=true + ENABLE_SIA_UPLOAD=true + SIA_DRY_RUN=false + BLOCK_EXTERNAL_INTEGRATIONS=false permite carga real.
+  if (!uploadsAdapter) {
+    const siaAccess = evaluateSiaAccess({ requireRealUpload: true });
+    if (!siaAccess.allowed) {
+      const eventoAuditoria = siaAccess.code === 'SIA_DRY_RUN_ACTIVE'
+        ? 'SIA_DRY_RUN_BLOCKED_UPLOAD'
+        : 'INTEGRACION_DESHABILITADA';
+      auditoriaRepo.registrar(
+        solicitudId,
+        'CARGA_SIA',
+        eventoAuditoria,
+        `Expediente ${gate.expedienteId} (v${gate.versionConcurrencia}) autorizado por ${gate.autorizacion?.responsable || 'supervisor'}, pero la carga remota en SIA Observa está bloqueada (${siaAccess.code}): ${siaAccess.reason}`,
+        'warn',
+        null,
+        {
+          expedienteId: gate.expedienteId,
+          versionConcurrencia: gate.versionConcurrencia,
+          dryRun: siaAccess.dryRun,
+          motivo: `EXTERNAL_INTEGRATION_DISABLED:SIA_OBSERVA:${siaAccess.code}`
+        }
+      );
+      await transicionarFn(solicitudId, 'integracion_deshabilitada', null, {
+        faseOverride: 'carga_sia',
+        progresoOverride: 55
+      });
+      return {
+        exito: false,
+        bloqueado: true,
+        integracionDeshabilitada: true,
+        dryRun: siaAccess.dryRun,
+        faseBloqueo: 'carga_sia',
+        progresoBloqueo: 55,
+        estadoOperacional: siaAccess.code === 'SIA_DRY_RUN_ACTIVE'
+          ? 'SIA_DRY_RUN_SOLO_LECTURA'
+          : 'INTEGRACION_EXTERNA_DESHABILITADA',
         expedienteId: gate.expedienteId,
         versionConcurrencia: gate.versionConcurrencia,
-        motivo: 'EXTERNAL_INTEGRATION_DISABLED:SIA_OBSERVA'
-      }
-    );
-    await transicionarFn(solicitudId, 'integracion_deshabilitada', null, {
-      faseOverride: 'carga_sia',
-      progresoOverride: 55
-    });
-    return {
-      exito: false,
-      bloqueado: true,
-      integracionDeshabilitada: true,
-      faseBloqueo: 'carga_sia',
-      progresoBloqueo: 55,
-      estadoOperacional: 'INTEGRACION_EXTERNA_DESHABILITADA',
-      expedienteId: gate.expedienteId,
-      versionConcurrencia: gate.versionConcurrencia,
-      motivosBloqueo: ['EXTERNAL_INTEGRATION_DISABLED:SIA_OBSERVA']
-    };
+        motivosBloqueo: [`EXTERNAL_INTEGRATION_DISABLED:SIA_OBSERVA:${siaAccess.code}`]
+      };
+    }
   }
 
   assertExternalAccessPolicy('SIA_OBSERVA', { injectedAdapter: uploadsAdapter });

@@ -1,0 +1,123 @@
+# ==============================================================================
+# RobotSIA 2.1 — Perfil Docker PREPRODUCCIÓN (PREPROD-01)
+# ==============================================================================
+# Entorno completamente independiente del entorno aislado 3100:
+# - Proyecto Compose dedicado: robotsia-preprod
+# - Puerto HTTP loopback dedicado: 127.0.0.1:3104:4000
+# - Volúmenes, redes y Redis independientes (sin reutilizar BD de 3100)
+# - Todas las integraciones externas deshabilitadas por defecto (Fail-Closed)
+# - Secretos exclusivamente desde `.env.preprod` (excluido de Git)
+# ==============================================================================
+
+name: robotsia-preprod
+
+services:
+  preprod-app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: robotsia-preprod-app:2.1
+    container_name: robotsia-preprod-app
+    restart: unless-stopped
+    env_file:
+      - .env.preprod
+    environment:
+      - APP_ENV=preprod
+      - NODE_ENV=production
+      - PORT=4000
+      - REDIS_HOST=preprod-redis
+      - REDIS_PORT=6379
+      - DB_PATH=/storage/auditoria_preprod.db
+      - STORAGE_PATH=/storage
+      - EXCEL_PATH=/storage/certificados_preprod.xlsx
+    ports:
+      - "127.0.0.1:3104:4000"
+    volumes:
+      - preprod_app_storage:/storage
+      - ./templates:/app/templates:ro
+      - preprod_worker_downloads:/app/downloads
+    depends_on:
+      preprod-redis:
+        condition: service_healthy
+    networks:
+      - preprod-frontend
+      - preprod-backend
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:4000/api/health"]
+      interval: 15s
+      timeout: 5s
+      start_period: 15s
+      retries: 5
+
+  preprod-workers:
+    build:
+      context: .
+      dockerfile: Dockerfile.workers
+    image: robotsia-preprod-workers:2.1
+    container_name: robotsia-preprod-workers
+    restart: unless-stopped
+    env_file:
+      - .env.preprod
+    environment:
+      - APP_ENV=preprod
+      - NODE_ENV=production
+      - REDIS_HOST=preprod-redis
+      - REDIS_PORT=6379
+      - DB_PATH=/storage/auditoria_preprod.db
+      - STORAGE_PATH=/storage
+      - EXCEL_PATH=/storage/certificados_preprod.xlsx
+    volumes:
+      - preprod_app_storage:/storage
+      - ./templates:/app/templates:ro
+      - preprod_worker_downloads:/app/downloads
+      - preprod_worker_screenshots:/app/screenshots
+    depends_on:
+      preprod-redis:
+        condition: service_healthy
+    networks:
+      - preprod-backend
+      - preprod-egress
+    deploy:
+      resources:
+        limits:
+          memory: 2G
+          cpus: '1.5'
+
+  preprod-redis:
+    image: redis:7-alpine
+    container_name: robotsia-preprod-redis
+    restart: unless-stopped
+    command:
+      - /bin/sh
+      - -c
+      - exec redis-server --appendonly yes --requirepass "$$REDIS_PASSWORD" --maxmemory 256mb --maxmemory-policy noeviction
+    env_file:
+      - .env.preprod
+    volumes:
+      - preprod_redis_data:/data
+    networks:
+      - preprod-backend
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli -a \"$$REDIS_PASSWORD\" ping | grep -q PONG"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+volumes:
+  preprod_app_storage:
+    driver: local
+  preprod_redis_data:
+    driver: local
+  preprod_worker_downloads:
+    driver: local
+  preprod_worker_screenshots:
+    driver: local
+
+networks:
+  preprod-frontend:
+    driver: bridge
+  preprod-egress:
+    driver: bridge
+  preprod-backend:
+    driver: bridge
+    internal: true

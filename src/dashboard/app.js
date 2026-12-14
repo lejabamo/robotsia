@@ -82,13 +82,38 @@ function formatBytes(bytes) {
 // ==========================================
 // Inicialización y Autenticación
 // ==========================================
-document.addEventListener('DOMContentLoaded', () => {
+document.addEventListener('DOMContentLoaded', async () => {
+  await cargarConfigPublicaLogin();
   if (token) {
     showApp();
   } else {
     showLogin();
   }
 });
+
+async function cargarConfigPublicaLogin() {
+  try {
+    const res = await fetch('/api/config/public');
+    const payload = await res.json().catch(() => null);
+    if (!payload || !payload.exito) return;
+    const d = payload.data || {};
+    const notice = document.getElementById('loginEnvNotice');
+    const emailEl = document.getElementById('loginEmail');
+    const passEl = document.getElementById('loginPassword');
+    if (d.esPreproduccion) {
+      if (notice) {
+        notice.textContent = `ENTORNO PREPRODUCCIÓN · ${d.bloqueoMaestro ? 'Bloqueo maestro activo' : 'Controles granulares activos'} · Credenciales demo deshabilitadas`;
+        notice.style.display = 'block';
+      }
+      if (emailEl) emailEl.value = '';
+      if (passEl) passEl.value = '';
+    } else if (d.mostrarCredencialesDemo) {
+      if (emailEl && !emailEl.value) emailEl.placeholder = 'admin@sia.local';
+    }
+  } catch (_e) {
+    // Non-blocking
+  }
+}
 
 function showLogin() {
   document.getElementById('loginPage').style.display = 'flex';
@@ -125,12 +150,58 @@ async function cargarRuntimeConfig() {
       if (res.data.usuario) currentUser = res.data.usuario;
       const pill = document.getElementById('runtimeModePill');
       if (pill) {
-        pill.style.display = runtimeConfig.integracionesExternasBloqueadas ? 'inline-flex' : 'none';
+        if (runtimeConfig.esPreproduccion) {
+          pill.textContent = runtimeConfig.integracionesExternasBloqueadas
+            ? '🟠 PREPRODUCCIÓN · Bloqueo maestro ON'
+            : '🟠 PREPRODUCCIÓN · Controles granulares';
+          pill.style.display = 'inline-flex';
+        } else {
+          pill.textContent = '🔒 Integraciones externas bloqueadas';
+          pill.style.display = runtimeConfig.integracionesExternasBloqueadas ? 'inline-flex' : 'none';
+        }
       }
+      renderPreprodStatusBar(runtimeConfig);
     }
   } catch (_e) {
     // Non-blocking
   }
+}
+
+function renderPreprodStatusBar(cfg) {
+  const bar = document.getElementById('preprodStatusBar');
+  if (!bar) return;
+  const ints = cfg?.integraciones;
+  if (!ints) {
+    bar.classList.remove('visible');
+    return;
+  }
+
+  // Mostrar siempre en PREPRODUCCIÓN o cuando existan controles granulares activos del backend
+  const envTag = cfg.esPreproduccion
+    ? '<span class="env-banner-tag">🟠 ENTORNO PREPRODUCCIÓN</span>'
+    : `<span class="env-banner-tag" style="background:var(--gov-blue)">ENTORNO ${esc((cfg.entorno || 'AISLADO').toUpperCase())}</span>`;
+
+  const chip = (label, enabled, mode = 'std') => {
+    if (mode === 'master') {
+      return `<span class="int-chip ${enabled ? 'lock' : 'on'}">${enabled ? '🔒' : '🔓'} ${esc(label)}: ${enabled ? 'ACTIVO' : 'INACTIVO'}</span>`;
+    }
+    if (mode === 'dry') {
+      return `<span class="int-chip ${enabled ? 'dry' : 'on'}">${enabled ? '🛡️' : '⚠️'} ${esc(label)}: ${enabled ? 'ACTIVO' : 'INACTIVO'}</span>`;
+    }
+    return `<span class="int-chip ${enabled ? 'on' : 'off'}">${enabled ? '🟢' : '⚪'} ${esc(label)}: ${enabled ? 'ON' : 'OFF'}</span>`;
+  };
+
+  bar.innerHTML = [
+    envTag,
+    chip('Bloqueo maestro', ints.bloqueoMaestro, 'master'),
+    chip('Gmail IMAP', ints.emailImap),
+    chip('Gmail SMTP', ints.emailSmtp),
+    chip('SECOP II', ints.secop),
+    chip('SIA Observa', ints.siaNavegacion),
+    chip('Carga real SIA', ints.siaCargaReal),
+    chip('Modo DRY_RUN', ints.siaDryRun, 'dry')
+  ].join('');
+  bar.classList.add('visible');
 }
 
 async function login() {

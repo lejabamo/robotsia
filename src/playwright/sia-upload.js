@@ -17,14 +17,10 @@ const fs = require('fs');
 require('dotenv').config();
 
 const { conReintentos, esperar } = require('../utils/helpers');
+const { evaluateSiaAccess } = require('../config/integration-controls');
 const { workflowLogger } = require('../utils/logger');
 
 const log = workflowLogger('WF-04');
-
-// Configuración
-const SIA_URL = process.env.SIA_URL || 'https://www.siaobserva.auditoria.gov.co/';
-const SIA_USER = process.env.SIA_USER;
-const SIA_PASSWORD = process.env.SIA_PASSWORD;
 const SCREENSHOTS_DIR = path.join(__dirname, '../../screenshots');
 
 // Mapeo de documentos SIA Observa
@@ -60,9 +56,22 @@ const DOCUMENTOS_SIA = [
  * @returns {Promise<Object>} Resultado de la carga
  */
 async function cargarDocumentosSIA(codigoContrato, archivos, options = {}) {
-  if (process.env.BLOCK_EXTERNAL_INTEGRATIONS === 'true' || process.env.SIMULATION_MODE === 'true') {
-    log.warn(`[ISOLATED] Conexión externa a SIA Observa bloqueada para contrato ${codigoContrato}`);
-    throw new Error('Integración externa SIA Observa bloqueada en entorno aislado');
+  const dryRunRequested = options.dryRun === true || process.env.SIA_DRY_RUN !== 'false';
+  const siaAccess = evaluateSiaAccess({ requireRealUpload: !dryRunRequested });
+
+  if (!siaAccess.allowed || process.env.SIMULATION_MODE === 'true') {
+    const code = !siaAccess.allowed ? siaAccess.code : 'SIMULATION_MODE';
+    log.warn(`🚫 Acceso a SIA Observa bloqueado (${code}) para contrato ${codigoContrato}`);
+    throw new Error(`Integración SIA Observa bloqueada (${code})`);
+  }
+
+  // Doble guardia Fail-Closed: JAMÁS ejecutar carga remota si SIA_DRY_RUN está activo
+  const effectiveDryRun = dryRunRequested || siaAccess.dryRun !== false;
+  const SIA_URL = process.env.SIA_URL || 'https://www.siaobserva.auditoria.gov.co/';
+  const SIA_USER = process.env.SIA_USER || '';
+  const SIA_PASSWORD = process.env.SIA_PASSWORD || '';
+  if (!SIA_USER || !SIA_PASSWORD) {
+    throw new Error('SIA_CREDENTIALS_MISSING: Configure SIA_USER y SIA_PASSWORD en el entorno');
   }
 
   const { headless = true, timeout = 60000 } = options;
@@ -196,8 +205,30 @@ async function cargarDocumentosSIA(codigoContrato, archivos, options = {}) {
     await esperar(2000);
 
     // ============================
-    // Paso 4: Cargar cada documento
+    // Paso 4: Cargar cada documento (PROHIBIDO en SIA_DRY_RUN=true)
     // ============================
+    if (effectiveDryRun) {
+      log.warn(`🛡️ SIA_DRY_RUN=true activo: navegación completada para ${codigoContrato}; se omiten TODAS las operaciones de carga/modificación remota.`);
+      await page.screenshot({
+        path: path.join(SCREENSHOTS_DIR, `sia_dry_run_${codigoContrato}.png`),
+        fullPage: true
+      });
+      return {
+        exito: false,
+        dryRun: true,
+        navegacionExitosa: true,
+        documentosCargados: 0,
+        totalDocumentos: DOCUMENTOS_SIA.length,
+        detalle: {},
+        screenshots: [`sia_dry_run_${codigoContrato}.png`]
+      };
+    }
+
+    const uploadGate = evaluateSiaAccess({ requireRealUpload: true });
+    if (!uploadGate.allowed) {
+      throw new Error(`SIA_REAL_UPLOAD_BLOCKED:${uploadGate.code}`);
+    }
+
     for (const docConfig of DOCUMENTOS_SIA) {
       log.info(`Paso 4: Cargando ${docConfig.descripcion}...`);
 

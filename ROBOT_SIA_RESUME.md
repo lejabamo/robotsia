@@ -1,9 +1,12 @@
 # RobotSIA 2.1 RC1 — Documento de Continuidad Operacional (`ROBOT_SIA_RESUME.md`)
 
-> **Última actualización:** 11 de diciembre de 2026  
-> **Veredicto RC1:** **APROBADO en el alcance funcional e interfaz probado** (`bafafe7`), tras evaluación independiente **SAF-02-R1** (flujo documental y bloqueo operacional) y **SAF-02-R2** (cuatro correcciones de interfaz).  
+> **Última actualización:** 14 de diciembre de 2026  
+> **Veredicto RC1:** **APROBADO en el alcance funcional e interfaz probado** (`bafafe7`), con restauración **SAF-03-R2 PASS** (`robotsia-restore-rc1-r2-20261211`, `http://localhost:3103`) y entorno **PREPROD-01** operacional (`feature/robotsia-2.1-preprod`, `http://localhost:3104`).  
 > **Verificaciones NO repetidas en evaluación independiente SAF-02-R2:** error PDF `404` y funcionamiento sin conectividad de red (verificadas únicamente en pruebas del desarrollador).  
-> **Estado de ejecución:** Entorno Docker aislado `robotsia-release-isolated` activo y saludable en `http://localhost:3100` con integraciones externas y correo bloqueados (`BLOCK_EXTERNAL_INTEGRATIONS=true`, `DISABLE_EMAIL_POLLING=true`). Sin merge, sin push y sin iniciar nueva fase.
+> **Estado de ejecución:**  
+> - Entorno aislado original `robotsia-release-isolated`: activo y saludable en `http://localhost:3100` (intacto).  
+> - Entorno restaurado `robotsia-restore-rc1-r2-20261211` (SAF-03-R2): activo y verificado en `http://localhost:3103`.  
+> - Entorno preproducción `robotsia-preprod` (PREPROD-01): activo y saludable en `http://localhost:3104` con **todas las integraciones deshabilitadas por defecto** (`BLOCK_EXTERNAL_INTEGRATIONS=true`, `SIA_DRY_RUN=true`) y sin credenciales demo. Sin merge ni push.
 
 ---
 
@@ -27,7 +30,8 @@
 | `release/v2.0-mvp` | `a35db43` | Baseline estable 2.0 (intacto, sin merge) |
 | `feature/agent-01-document-brain` | `b5962d6` | Cierre técnico aprobado de AGENT-01 (intacto) |
 | `checkpoint/robotsia-2026-12-03` *(tag local)* | `9d18e6d` | Checkpoint previo post-RC1-BUG-001 (intacto) |
-| `feature/robotsia-2.1-functional` *(código RC1)* | **`bafafe7`** | RobotSIA 2.1 RC1 + RC1-BUG-001 + 4 correcciones SAF-02-R1 (aprobado en SAF-02-R2) |
+| `feature/robotsia-2.1-functional` *(código RC1)* | **`bafafe7`** / `557ce9f` | RobotSIA 2.1 RC1 + RC1-BUG-001 + 4 correcciones SAF-02-R1 + continuidad (preservada) |
+| `feature/robotsia-2.1-preprod` *(preproducción)* | **HEAD actual** | PREPROD-01: controles granulares Fail-Closed, perfil `docker-compose.preprod.yml` (`3104`), indicador de preproducción y preparación SECOP II |
 
 *(El commit inmediatamente posterior a `bafafe7` en `feature/robotsia-2.1-functional` corresponde exclusivamente a esta actualización de `ROBOT_SIA_RESUME.md` y no modifica código fuente.)*
 
@@ -125,6 +129,20 @@ Generado con `0` jobs activos y `0` en espera en BullMQ, `REDIS SAVE = OK`, `PRA
 - **Rutas de evidencia SAF-02-R2:**
   - Paquete completo (informe + 15 capturas): `C:\Users\jefes\Documents\Codex\2026-12-03\referenced-chatgpt-conversation-this-is-an\outputs\RobotSIA_SAF02_R2_resultados_2026-12-11.zip`
   - Captura visor PDF corregido: `C:\Users\jefes\Documents\Codex\2026-12-03\referenced-chatgpt-conversation-this-is-an\outputs\SAF02_R2_2026-12-11\04_visor_acta.jpg`
+
+### SAF-03-R2 (14 de diciembre de 2026 — Restauración completa y validación visual)
+- **Resultado:** **PASS operacional y visual** sobre el proyecto nuevo `robotsia-restore-rc1-r2-20261211` (`http://localhost:3103`), utilizando red `backend` interna (`redis` y `workers` exclusivos) + red `frontend` dedicada solo a `app`, imágenes exactas de `bafafe7` y comparador `sqlite-typed-v1` sin modificaciones.
+- **Verificado:** 74 archivos `seed` intactos, `17/17` tablas canónicas idénticas antes y después de **120 s**, `0` jobs pendientes en Redis antes y después de 120 s, contenedores originales (`3100`) intactos, y validación visual en navegador en `http://localhost:3103`: 7 solicitudes, `#5` en `v5`, `100 %`, 2 decisiones, 33 eventos, 7 PDFs, acta legible, horarios `America/Bogota` coincidentes y `Carga SIA` (`55 %`).
+- **Evidencia SAF-03-R2:** `C:\Users\jefes\Documents\Codex\2026-12-03\referenced-chatgpt-conversation-this-is-an\outputs\SAF03_R2_RESTORE_RC1_2026-12-11\evidence\result.json`
+
+### PREPROD-01 (14 de diciembre de 2026 — Perfil de preproducción y controles granulares Fail-Closed)
+- **URL:** `http://localhost:3104` (proyecto `robotsia-preprod`, BD `/storage/auditoria_preprod.db`, volúmenes/redes/Redis independientes).
+- **Pruebas automatizadas:** **26/26 suites · 187/187 pruebas Jest PASS** (`src/v1/tests/preprod-integration-controls.test.js`).
+- **Controles efectivos por defecto:** `BLOCK_EXTERNAL_INTEGRATIONS=true` (prevalece sobre todos), `ENABLE_EMAIL_IMAP=false`, `ENABLE_EMAIL_SMTP=false`, `ENABLE_SECOP_INTEGRATION=false`, `ENABLE_SIA_INTEGRATION=false`, `ENABLE_SIA_UPLOAD=false`, `SIA_DRY_RUN=true`, `ALLOWED_EMAIL_RECIPIENTS=""`. Credenciales demo rechazadas (`401`); `.env.preprod` excluido de Git.
+- **Comandos de operación `robotsia-preprod`:**
+  - Arranque: `docker compose -f docker-compose.preprod.yml -p robotsia-preprod up -d`
+  - Parada segura: `docker compose -f docker-compose.preprod.yml -p robotsia-preprod stop`
+- **Próximo paso autorizado pendiente:** **PREPROD-02** (primera prueba real solo lectura contra SECOP II con credenciales y contrato piloto autorizados por el responsable en `.env.preprod`).
 
 ---
 
