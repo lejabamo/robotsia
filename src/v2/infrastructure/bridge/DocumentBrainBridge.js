@@ -473,7 +473,7 @@ async function evaluarGateCargaSia({
         });
     }
 
-    // 7. Verificar idempotencia de operación de carga (evita cargas duplicadas por reentrega BullMQ)
+    // 7. Verificar idempotencia de operación de carga (evita cargas duplicadas y reintentos ciegos tras resultado ambiguo)
     const uploadIdempKey = `SIA_UPLOAD::${persisted.expediente.id}::V${persisted.versionConcurrencia}`;
     const prevOp = repository.obtenerOperacionCarga(persisted.expediente.id, persisted.versionConcurrencia, uploadIdempKey);
     if (prevOp && prevOp.estadoOperacion === 'COMPLETADA') {
@@ -486,6 +486,20 @@ async function evaluarGateCargaSia({
             snapshotHash: persisted.snapshotHash,
             motivosBloqueo: Object.freeze([]),
             archivosAutorizados: Object.freeze(archivosAutorizados),
+            resultadoPrevio: prevOp.resultado
+        });
+    }
+    if (prevOp && (prevOp.estadoOperacion === 'AMBIGUA_REQUIERE_VERIFICACION' || prevOp.estadoOperacion === 'EN_CURSO')) {
+        return Object.freeze({
+            permitido: false,
+            yaCargado: false,
+            resultadoAmbiguoPrevio: true,
+            estadoOperacional: 'UPLOAD_OUTCOME_AMBIGUOUS_VERIFY_BEFORE_RETRY',
+            expedienteId: persisted.expediente.id,
+            versionConcurrencia: persisted.versionConcurrencia,
+            snapshotHash: persisted.snapshotHash,
+            motivosBloqueo: Object.freeze([`SIA_PREVIOUS_UPLOAD_AMBIGUOUS_VERIFY_BEFORE_RETRY:${prevOp.estadoOperacion}`]),
+            archivosAutorizados: null,
             resultadoPrevio: prevOp.resultado
         });
     }

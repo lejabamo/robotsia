@@ -17,6 +17,7 @@ const { normalizeUtcTimestamp } = require('../../utils/time');
 const { normalizeSolicitudRecord } = require('../../utils/expediente-view-helpers');
 const { getIntegrationStatus, isRestrictedEnvironment } = require('../../config/integration-controls');
 const { ROLE_LABELS, PERMISSION_ROLES } = require('../middleware/auth');
+const emailService = require('../../services/email-service');
 const {
   InstitutionalDocumentGenerator,
   evaluarYPrepararDatosDocumentales
@@ -1167,6 +1168,312 @@ function createExpedienteRouter({
       emitUpdate(solicitudId, { descripcion: `Documento v${aprobado.versionDocumento} aprobado por ${req.user.email}` });
 
       res.json({ exito: true, data: aprobado });
+    } catch (error) {
+      res.status(error.statusCode || 500).json({ error: error.message });
+    }
+  });
+
+  // =========================================================================
+  // 11. Borradores de Respuesta Institucional, Aprobación Humana y Envío Controlado
+  // =========================================================================
+  router.get('/solicitudes/:id/respuestas', auth, (req, res) => {
+    try {
+      const solicitudId = parseInt(req.params.id, 10);
+      if (Number.isNaN(solicitudId)) return res.status(400).json({ error: 'ID inválido' });
+      const solicitud = solicitudesRepo.obtener(solicitudId);
+      if (!solicitud) return res.status(404).json({ error: 'Solicitud no encontrada' });
+
+      const dbInstance = database.getDb();
+      const rows = dbInstance.prepare(`
+        SELECT * FROM borradores_respuesta
+        WHERE solicitud_id = ?
+        ORDER BY id DESC
+      `).all(solicitudId);
+
+      const gen = createDocGenerator();
+      const adjuntosAprobadosDisponibles = gen.listarDocumentos(solicitudId)
+        .filter(d => d.estado === 'APROBADO')
+        .map(d => ({
+          id: d.id,
+          versionDocumento: d.versionDocumento,
+          tipoDocumento: d.tipoDocumento,
+          nombreArchivo: d.nombreArchivo,
+          hashSha256: d.hashSha256
+        }));
+
+      res.json({
+        exito: true,
+        data: {
+          borradores: rows.map(r => ({
+            id: r.id,
+            solicitudId: r.solicitud_id,
+            destinatario: r.destinatario,
+            asunto: r.asunto,
+            cuerpo: r.cuerpo,
+            adjuntos: r.adjuntos_json ? JSON.parse(r.adjuntos_json) : [],
+            estado: r.estado,
+            creadoPor: r.creado_por,
+            aprobadoPor: r.aprobado_por,
+            fechaAprobacion: r.fecha_aprobacion,
+            enviadoPor: r.enviado_por,
+            fechaEnvio: r.fecha_envio,
+            messageId: r.message_id,
+            errorEnvio: r.error_envio,
+            creadoEn: r.creado_en
+          })),
+          adjuntosAprobadosDisponibles
+        }
+      });
+    } catch (error) {
+      res.status(error.statusCode || 500).json({ error: error.message });
+    }
+  });
+
+  router.post('/solicitudes/:id/respuestas/borrador', auth, requiereRol('admin', 'supervisor'), async (req, res) => {
+    try {
+      const solicitudId = parseInt(req.params.id, 10);
+      if (Number.isNaN(solicitudId)) return res.status(400).json({ error: 'ID inválido' });
+      const solicitud = solicitudesRepo.obtener(solicitudId);
+      if (!solicitud) return res.status(404).json({ error: 'Solicitud no encontrada' });
+
+      const cuentaNum = parseCuentaSolicitada(solicitud.numero_pago);
+      const repo = resolveRepo();
+      const persisted = (await repo.obtenerAnalisisPorSolicitud(solicitudId, cuentaNum))
+        || (await repo.obtenerAnalisisPorSolicitud(solicitudId));
+      const pre = evaluarYPrepararDatosDocumentales({ solicitud, persistedExpediente: persisted });
+
+      const gen = createDocGenerator();
+      const todosAprobados = gen.listarDocumentos(solicitudId).filter(d => d.estado === 'APROBADO');
+      const requestedIds = Array.isArray(req.body?.adjuntosIds) ? req.body.adjuntosIds.map(Number) : null;
+      const adjuntosSeleccionados = (requestedIds
+        ? todosAprobados.filter(d => requestedIds.includes(d.id))
+        : todosAprobados.slice(0, 2)
+      ).map(d => ({
+        docId: d.id,
+        nombre: d.nombreArchivo,
+        tipoDocumento: d.tipoDocumento,
+        versionDocumento: d.versionDocumento,
+        hashSha256: d.hashSha256
+      }));
+
+      const contrato = pre.datos?.codigoContrato || solicitud.contrato || '';
+      const contratista = pre.datos?.contratista || solicitud.contratista || 'Contratista';
+      const numCuenta = pre.datos?.numeroPago || solicitud.numero_pago || '';
+      const destinatario = String(req.body?.destinatario || solicitud.correo_solicitante || '').trim();
+      const asunto = String(req.body?.asunto || `Certificado SIA Observa — Contrato ${contrato}${numCuenta ? ` (Cuenta ${numCuenta})` : ''}`).trim();
+      const cuerpo = String(req.body?.cuerpo || [
+        `Cordial saludo, ${contratista}:`,
+        '',
+        `En atención a su solicitud relacionada con el contrato ${contrato}${numCuenta ? `, cuenta/pago No. ${numCuenta}` : ''}, remitimos la documentación aprobada del trámite SIA Observa de la Secretaría de Educación del Cauca.`,
+        '',
+        adjuntosSeleccionados.length > 0
+          ? `Documentos adjuntos aprobados: ${adjuntosSeleccionados.map(a => a.nombre).join(', ')}.`
+          : 'Nota: No se han adjuntado documentos aprobados todavía. Apruebe el certificado antes de enviar.',
+        '',
+        'Atentamente,',
+        process.env.FUNCIONARIO_NOMBRE || 'Equipo de Gestión Contractual — Secretaría de Educación del Cauca'
+      ].join('\n')).trim();
+
+      if (!destinatario || !destinatario.includes('@')) {
+        return res.status(400).json({ error: 'Debe indicar un correo destinatario válido.' });
+      }
+
+      const dbInstance = database.getDb();
+      const insert = dbInstance.prepare(`
+        INSERT INTO borradores_respuesta (
+          solicitud_id, destinatario, asunto, cuerpo, adjuntos_json, estado, creado_por
+        ) VALUES (?, ?, ?, ?, ?, 'BORRADOR', ?)
+      `).run(solicitudId, destinatario, asunto, cuerpo, JSON.stringify(adjuntosSeleccionados), req.user.email);
+
+      auditoriaRepo.registrar(
+        solicitudId,
+        'NOTIFICACION',
+        'BORRADOR_RESPUESTA_CREADO',
+        `${req.user.email} creó borrador de respuesta #${insert.lastInsertRowid} para ${destinatario}`,
+        'info',
+        req.user.id
+      );
+
+      res.status(201).json({
+        exito: true,
+        data: {
+          id: insert.lastInsertRowid,
+          solicitudId,
+          destinatario,
+          asunto,
+          cuerpo,
+          adjuntos: adjuntosSeleccionados,
+          estado: 'BORRADOR',
+          creadoPor: req.user.email
+        }
+      });
+    } catch (error) {
+      res.status(error.statusCode || 500).json({ error: error.message });
+    }
+  });
+
+  router.put('/solicitudes/:id/respuestas/:draftId', auth, requiereRol('admin', 'supervisor'), (req, res) => {
+    try {
+      const solicitudId = parseInt(req.params.id, 10);
+      const draftId = parseInt(req.params.draftId, 10);
+      const dbInstance = database.getDb();
+      const row = dbInstance.prepare('SELECT * FROM borradores_respuesta WHERE id = ? AND solicitud_id = ?').get(draftId, solicitudId);
+      if (!row) return res.status(404).json({ error: 'Borrador de respuesta no encontrado' });
+      if (row.estado !== 'BORRADOR') {
+        return res.status(409).json({ error: `El borrador está en estado "${row.estado}" y no puede modificarse.` });
+      }
+
+      const destinatario = req.body?.destinatario ? String(req.body.destinatario).trim() : row.destinatario;
+      const asunto = req.body?.asunto ? String(req.body.asunto).trim() : row.asunto;
+      const cuerpo = req.body?.cuerpo ? String(req.body.cuerpo).trim() : row.cuerpo;
+      let adjuntosJson = row.adjuntos_json;
+      if (Array.isArray(req.body?.adjuntosIds)) {
+        const gen = createDocGenerator();
+        const aprobados = gen.listarDocumentos(solicitudId).filter(d => d.estado === 'APROBADO');
+        const ids = req.body.adjuntosIds.map(Number);
+        const sel = aprobados.filter(d => ids.includes(d.id)).map(d => ({
+          docId: d.id,
+          nombre: d.nombreArchivo,
+          tipoDocumento: d.tipoDocumento,
+          versionDocumento: d.versionDocumento,
+          hashSha256: d.hashSha256
+        }));
+        adjuntosJson = JSON.stringify(sel);
+      }
+
+      dbInstance.prepare(`
+        UPDATE borradores_respuesta
+        SET destinatario = ?, asunto = ?, cuerpo = ?, adjuntos_json = ?
+        WHERE id = ? AND solicitud_id = ?
+      `).run(destinatario, asunto, cuerpo, adjuntosJson, draftId, solicitudId);
+
+      res.json({ exito: true, mensaje: 'Borrador actualizado' });
+    } catch (error) {
+      res.status(error.statusCode || 500).json({ error: error.message });
+    }
+  });
+
+  router.post('/solicitudes/:id/respuestas/:draftId/aprobar', auth, requiereRol('admin', 'supervisor'), (req, res) => {
+    try {
+      const solicitudId = parseInt(req.params.id, 10);
+      const draftId = parseInt(req.params.draftId, 10);
+      const dbInstance = database.getDb();
+      const row = dbInstance.prepare('SELECT * FROM borradores_respuesta WHERE id = ? AND solicitud_id = ?').get(draftId, solicitudId);
+      if (!row) return res.status(404).json({ error: 'Borrador de respuesta no encontrado' });
+      if (row.estado === 'ENVIADO') {
+        return res.status(409).json({ error: 'La respuesta ya fue enviada.' });
+      }
+      if (row.estado === 'APROBADO') {
+        return res.status(409).json({ error: 'El borrador ya se encuentra aprobado.' });
+      }
+
+      const fechaAprobacion = new Date().toISOString();
+      dbInstance.prepare(`
+        UPDATE borradores_respuesta
+        SET estado = 'APROBADO', aprobado_por = ?, fecha_aprobacion = ?
+        WHERE id = ? AND solicitud_id = ?
+      `).run(req.user.email, fechaAprobacion, draftId, solicitudId);
+
+      auditoriaRepo.registrar(
+        solicitudId,
+        'NOTIFICACION',
+        'RESPUESTA_APROBADA',
+        `${req.user.email} aprobó la respuesta #${draftId} destinada a ${row.destinatario}`,
+        'success',
+        req.user.id
+      );
+
+      res.json({ exito: true, data: { id: draftId, estado: 'APROBADO', aprobadoPor: req.user.email, fechaAprobacion } });
+    } catch (error) {
+      res.status(error.statusCode || 500).json({ error: error.message });
+    }
+  });
+
+  router.post('/solicitudes/:id/respuestas/:draftId/enviar', auth, requiereRol('admin', 'supervisor'), async (req, res) => {
+    try {
+      const solicitudId = parseInt(req.params.id, 10);
+      const draftId = parseInt(req.params.draftId, 10);
+      const dbInstance = database.getDb();
+      const row = dbInstance.prepare('SELECT * FROM borradores_respuesta WHERE id = ? AND solicitud_id = ?').get(draftId, solicitudId);
+      if (!row) return res.status(404).json({ error: 'Borrador de respuesta no encontrado' });
+      if (row.estado === 'ENVIADO') {
+        return res.status(409).json({ error: 'Esta respuesta ya fue enviada anteriormente (prevención de envío duplicado).' });
+      }
+      if (row.estado !== 'APROBADO') {
+        return res.status(409).json({ error: 'Debe aprobar humanamente el borrador antes de intentar enviarlo.' });
+      }
+
+      // Resolver rutas físicas de adjuntos aprobados pertenecientes exclusivamente a esta solicitud
+      const gen = createDocGenerator();
+      const adjMeta = row.adjuntos_json ? JSON.parse(row.adjuntos_json) : [];
+      const adjuntosReales = [];
+      for (const adj of adjMeta) {
+        const docRow = gen.obtenerDocumento(solicitudId, adj.docId);
+        if (!docRow || docRow.estado !== 'APROBADO') {
+          return res.status(409).json({ error: `El adjunto #${adj.docId} no está aprobado o no pertenece a esta solicitud.` });
+        }
+        adjuntosReales.push({
+          nombre: docRow.nombre_archivo,
+          ruta: docRow.ruta_archivo,
+          mimeType: docRow.tipo_documento === 'REGISTRO_EXCEL'
+            ? 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+            : 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+        });
+      }
+
+      try {
+        const sendRes = await emailService.enviarCorreo({
+          to: row.destinatario,
+          subject: row.asunto,
+          body: row.cuerpo,
+          html: false,
+          adjuntos: adjuntosReales
+        });
+        const fechaEnvio = new Date().toISOString();
+        dbInstance.prepare(`
+          UPDATE borradores_respuesta
+          SET estado = 'ENVIADO', enviado_por = ?, fecha_envio = ?, message_id = ?, error_envio = NULL
+          WHERE id = ? AND solicitud_id = ?
+        `).run(req.user.email, fechaEnvio, sendRes.messageId || null, draftId, solicitudId);
+
+        auditoriaRepo.registrar(
+          solicitudId,
+          'NOTIFICACION',
+          'RESPUESTA_ENVIADA',
+          `${req.user.email} envió la respuesta aprobada #${draftId} a ${row.destinatario} (${adjuntosReales.length} adjunto(s))`,
+          'success',
+          req.user.id,
+          { draftId, messageId: sendRes.messageId, simulado: Boolean(sendRes.simulado) }
+        );
+        emitUpdate(solicitudId, { descripcion: `Respuesta #${draftId} enviada a ${row.destinatario}` });
+
+        return res.json({
+          exito: true,
+          data: { id: draftId, estado: 'ENVIADO', messageId: sendRes.messageId, fechaEnvio }
+        });
+      } catch (sendErr) {
+        const estadoError = sendErr.blocked ? 'BLOQUEADO_POLITICA' : 'ERROR_ENVIO';
+        dbInstance.prepare(`
+          UPDATE borradores_respuesta
+          SET error_envio = ?
+          WHERE id = ? AND solicitud_id = ?
+        `).run(sendErr.message, draftId, solicitudId);
+
+        auditoriaRepo.registrar(
+          solicitudId,
+          'NOTIFICACION',
+          sendErr.blocked ? 'ENVIO_RESPUESTA_BLOQUEADO' : 'ENVIO_RESPUESTA_ERROR',
+          `Envío de respuesta #${draftId} detenido (${estadoError}): ${sendErr.message}`,
+          'warn',
+          req.user.id
+        );
+        return res.status(sendErr.blocked ? 403 : 502).json({
+          exito: false,
+          bloqueado: Boolean(sendErr.blocked),
+          code: sendErr.code || estadoError,
+          error: sendErr.message
+        });
+      }
     } catch (error) {
       res.status(error.statusCode || 500).json({ error: error.message });
     }

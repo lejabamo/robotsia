@@ -23,7 +23,46 @@ const { workflowLogger } = require('../utils/logger');
 const log = workflowLogger('WF-04');
 const SCREENSHOTS_DIR = path.join(__dirname, '../../screenshots');
 
-// Mapeo de documentos SIA Observa
+// Mapeo de documentos SIA Observa y selectores configurables para calibración institucional
+const DEFAULT_SIA_SELECTORS = Object.freeze({
+  userInput: 'input[type="text"], input[name*="user"], input[name*="User"], #UserName, #usuario',
+  passInput: 'input[type="password"], input[name*="pass"], input[name*="Pass"], #Password, #clave',
+  loginBtn: 'button[type="submit"], input[type="submit"], .btn-login, #btnIngresar',
+  menuContratos: 'a:has-text("Buscar"), a:has-text("Contratos"), #menuContratos',
+  inputContrato: 'input[name="codigoContrato"], input[placeholder*="contrato"], #txtContrato',
+  btnConsultar: 'button:has-text("Consultar"), input[value*="Consultar"], #btnConsultar',
+  lupa: '.lupa, .btn-detalle, a[title*="Ver"], img[alt*="Ver"]',
+  seccionDocumentos: 'a:has-text("Documentos de Legalidad"), a:has-text("Anexar"), #tabDocumentos',
+  tablaAnexos: 'table tbody tr, .grid-anexos tr',
+  btnAnexar: 'button:has-text("Anexar"), a:has-text("Anexar documentos"), #btnAnexar',
+  selectEtapa: 'select[name="etapa"], #selectEtapa',
+  selectFase: 'select[name="fase"], #selectFase',
+  selectDocumento: 'select[name="tipoDocumento"], #selectDocumento',
+  inputArchivo: 'input[type="file"], #fileInput',
+  btnInsertar: 'button:has-text("Insertar"), input[value*="Insertar"], #btnInsertar'
+});
+
+function getSiaSelectors() {
+  if (!process.env.SIA_SELECTORS_OVERRIDE) return DEFAULT_SIA_SELECTORS;
+  try {
+    const custom = JSON.parse(process.env.SIA_SELECTORS_OVERRIDE);
+    return { ...DEFAULT_SIA_SELECTORS, ...custom };
+  } catch (_) {
+    return DEFAULT_SIA_SELECTORS;
+  }
+}
+
+async function leerAnexosExistentesSia(page, selectors) {
+  try {
+    const rows = await page.$$eval(selectors.tablaAnexos, trs =>
+      trs.map(tr => (tr.innerText || '').replace(/\s+/g, ' ').trim()).filter(Boolean)
+    );
+    return rows;
+  } catch (_) {
+    return [];
+  }
+}
+
 const DOCUMENTOS_SIA = [
   {
     nombre: 'informe_supervisor',
@@ -66,10 +105,13 @@ async function cargarDocumentosSIA(codigoContrato, archivos, options = {}) {
   }
 
   // Doble guardia Fail-Closed: JAMÁS ejecutar carga remota si SIA_DRY_RUN está activo
-  const effectiveDryRun = dryRunRequested || siaAccess.dryRun !== false;
+  const navigationOnly = options.mode === 'navigation_only';
+  const effectiveDryRun = navigationOnly || dryRunRequested || siaAccess.dryRun !== false;
   const SIA_URL = process.env.SIA_URL || 'https://www.siaobserva.auditoria.gov.co/';
   const SIA_USER = process.env.SIA_USER || '';
   const SIA_PASSWORD = process.env.SIA_PASSWORD || '';
+  const SIA_ENTITY_NAME = (process.env.SIA_ENTITY_NAME || '').trim();
+  const selectors = getSiaSelectors();
   if (!SIA_USER || !SIA_PASSWORD) {
     throw new Error('SIA_CREDENTIALS_MISSING: Configure SIA_USER y SIA_PASSWORD en el entorno');
   }
@@ -78,9 +120,12 @@ async function cargarDocumentosSIA(codigoContrato, archivos, options = {}) {
 
   fs.mkdirSync(SCREENSHOTS_DIR, { recursive: true });
 
+  const modoOperacion = navigationOnly
+    ? 'navigation_only'
+    : (effectiveDryRun ? 'DRY_RUN' : 'authorized_real_upload');
+  log.info(`Iniciando flujo SIA Observa (${modoOperacion}) para contrato: ${codigoContrato}`, { contrato: codigoContrato, modoOperacion });
 
-
-  log.info(`Iniciando carga en SIA Observa para contrato: ${codigoContrato}`, { contrato: codigoContrato });
+  let escrituraRemotaIniciada = false;
 
   const browser = await chromium.launch({
     headless,
@@ -205,22 +250,54 @@ async function cargarDocumentosSIA(codigoContrato, archivos, options = {}) {
     await esperar(2000);
 
     // ============================
-    // Paso 4: Cargar cada documento (PROHIBIDO en SIA_DRY_RUN=true)
+    // Paso 3b: Selección de contexto autorizado (si SIA_ENTITY_NAME está configurado)
+    //          y verificación previa del destino (prevención de duplicados remotos)
+    // ============================
+    if (SIA_ENTITY_NAME) {
+      try {
+        const entityEl = await page.$(`a:has-text("${SIA_ENTITY_NAME}"), option:has-text("${SIA_ENTITY_NAME}"), button:has-text("${SIA_ENTITY_NAME}")`);
+        if (entityEl) {
+          await entityEl.click().catch(() => {});
+          await esperar(1000);
+        }
+      } catch (_) {
+        // Si el perfil ya está en la entidad correcta, continuar sin fallo
+      }
+    }
+
+    const anexosPrevios = await leerAnexosExistentesSia(page, selectors);
+    log.info(`Verificación previa en SIA Observa: ${anexosPrevios.length} anexo(s) ya visibles en el destino.`);
+
+    // ============================
+    // Paso 4: Cargar cada documento (PROHIBIDO en SIA_DRY_RUN=true o navigation_only)
     // ============================
     if (effectiveDryRun) {
-      log.warn(`🛡️ SIA_DRY_RUN=true activo: navegación completada para ${codigoContrato}; se omiten TODAS las operaciones de carga/modificación remota.`);
+      log.warn(`🛡️ Modo ${modoOperacion} activo: navegación y verificación previa completadas para ${codigoContrato}; se omiten TODAS las operaciones de carga/modificación remota.`);
+      const dryShot = `sia_dry_run_${codigoContrato}.png`;
       await page.screenshot({
-        path: path.join(SCREENSHOTS_DIR, `sia_dry_run_${codigoContrato}.png`),
+        path: path.join(SCREENSHOTS_DIR, dryShot),
         fullPage: true
       });
+      const evidenciaFile = path.join(SCREENSHOTS_DIR, `sia_evidencia_${codigoContrato}_${Date.now()}.json`);
+      fs.writeFileSync(evidenciaFile, JSON.stringify({
+        modoOperacion,
+        codigoContrato,
+        numeroCuenta: options.numeroCuenta ?? null,
+        anexosPreviosCount: anexosPrevios.length,
+        screenshots: [dryShot],
+        fecha: new Date().toISOString()
+      }, null, 2));
       return {
         exito: false,
         dryRun: true,
+        navegacionSoloLectura: navigationOnly,
         navegacionExitosa: true,
+        anexosPreviosCount: anexosPrevios.length,
         documentosCargados: 0,
         totalDocumentos: DOCUMENTOS_SIA.length,
         detalle: {},
-        screenshots: [`sia_dry_run_${codigoContrato}.png`]
+        screenshots: [dryShot],
+        evidenciaPath: evidenciaFile
       };
     }
 
@@ -230,9 +307,8 @@ async function cargarDocumentosSIA(codigoContrato, archivos, options = {}) {
     }
 
     for (const docConfig of DOCUMENTOS_SIA) {
-      log.info(`Paso 4: Cargando ${docConfig.descripcion}...`);
+      log.info(`Paso 4: Preparando carga de ${docConfig.descripcion}...`);
 
-      // Determinar qué archivo usar
       const archivoKey = docConfig.nombre;
       const rutaArchivo = archivos[archivoKey];
 
@@ -242,107 +318,120 @@ async function cargarDocumentosSIA(codigoContrato, archivos, options = {}) {
         continue;
       }
 
+      const nombreBaseArchivo = path.basename(rutaArchivo);
+      const yaExisteEnDestino = anexosPrevios.some(rowText =>
+        rowText.toUpperCase().includes(nombreBaseArchivo.toUpperCase())
+      );
+      if (yaExisteEnDestino) {
+        log.warn(`⚠️ Prevención de duplicado remoto: "${nombreBaseArchivo}" ya figura en anexos de SIA Observa.`);
+        resultados[docConfig.nombre] = {
+          exito: true,
+          omitidoDuplicadoRemoto: true,
+          tipo: docConfig.tipoSIA,
+          archivo: nombreBaseArchivo
+        };
+        continue;
+      }
+
       try {
-        await conReintentos(async () => {
-          // Clic en "Anexar documentos"
-          const btnAnexar = await page.waitForSelector(
-            'button:has-text("Anexar"), a:has-text("Anexar documentos"), #btnAnexar',
-            { timeout: 10000 }
-          );
-          await btnAnexar.click();
-          await esperar(1500);
+        // Preparar formulario antes de disparar escritura (sin reintentar el click mutante)
+        const btnAnexar = await page.waitForSelector(selectors.btnAnexar, { timeout: 10000 });
+        await btnAnexar.click();
+        await esperar(1500);
 
-          // Configurar etapa y fase de contratación
-          // Etapa: "Contractual"
-          const selectEtapa = await page.waitForSelector(
-            'select[name="etapa"], #selectEtapa',
-            { timeout: 10000 }
-          );
-          await selectEtapa.selectOption({ label: 'Contractual' });
-          await esperar(500);
+        const selectEtapa = await page.waitForSelector(selectors.selectEtapa, { timeout: 10000 });
+        await selectEtapa.selectOption({ label: 'Contractual' });
+        await esperar(500);
 
-          // Fase: "En ejecución"
-          const selectFase = await page.waitForSelector(
-            'select[name="fase"], #selectFase',
-            { timeout: 10000 }
-          );
-          await selectFase.selectOption({ label: 'En ejecución' });
-          await esperar(500);
+        const selectFase = await page.waitForSelector(selectors.selectFase, { timeout: 10000 });
+        await selectFase.selectOption({ label: 'En ejecución' });
+        await esperar(500);
 
-          // Seleccionar tipo de documento
-          const selectDocumento = await page.waitForSelector(
-            'select[name="tipoDocumento"], #selectDocumento',
-            { timeout: 10000 }
-          );
-          await selectDocumento.selectOption({ label: docConfig.tipoSIA });
-          await esperar(500);
+        const selectDocumento = await page.waitForSelector(selectors.selectDocumento, { timeout: 10000 });
+        await selectDocumento.selectOption({ label: docConfig.tipoSIA });
+        await esperar(500);
 
-          // Subir archivo
-          const inputArchivo = await page.waitForSelector(
-            'input[type="file"], #fileInput',
-            { timeout: 10000 }
-          );
-          await inputArchivo.setInputFiles(rutaArchivo);
-          await esperar(1000);
+        const inputArchivo = await page.waitForSelector(selectors.inputArchivo, { timeout: 10000 });
+        await inputArchivo.setInputFiles(rutaArchivo);
+        await esperar(1000);
 
-          // Clic en "Insertar anexo"
-          const btnInsertar = await page.waitForSelector(
-            'button:has-text("Insertar"), input[value*="Insertar"], #btnInsertar',
-            { timeout: 10000 }
-          );
-          await btnInsertar.click();
-          await esperar(3000);
+        const btnInsertar = await page.waitForSelector(selectors.btnInsertar, { timeout: 10000 });
+        // Punto de no-retorno: a partir de aquí jamás reintentar ciegamente
+        escrituraRemotaIniciada = true;
+        await btnInsertar.click();
+        await esperar(3000);
 
-          // Captura de evidencia
-          await page.screenshot({
-            path: path.join(SCREENSHOTS_DIR, `sia_carga_${codigoContrato}_${docConfig.nombre}.png`),
-            fullPage: true
-          });
-
-          resultados[docConfig.nombre] = {
-            exito: true,
-            tipo: docConfig.tipoSIA,
-            archivo: path.basename(rutaArchivo),
-            screenshot: `sia_carga_${codigoContrato}_${docConfig.nombre}.png`
-          };
-
-          log.info(`${docConfig.descripcion} cargado exitosamente`);
-        }, {
-          operacion: `Cargar ${docConfig.descripcion}`,
-          maxRetries: 3
+        const shotName = `sia_carga_${codigoContrato}_${docConfig.nombre}.png`;
+        await page.screenshot({
+          path: path.join(SCREENSHOTS_DIR, shotName),
+          fullPage: true
         });
+
+        resultados[docConfig.nombre] = {
+          exito: true,
+          tipo: docConfig.tipoSIA,
+          archivo: nombreBaseArchivo,
+          screenshot: shotName
+        };
+        log.info(`${docConfig.descripcion} cargado exitosamente`);
       } catch (error) {
         log.error(`Error cargando ${docConfig.descripcion}: ${error.message}`);
-        resultados[docConfig.nombre] = { exito: false, error: error.message };
-
-        // Screenshot del error
         await page.screenshot({
           path: path.join(SCREENSHOTS_DIR, `sia_error_${codigoContrato}_${docConfig.nombre}.png`),
           fullPage: true
-        });
+        }).catch(() => {});
+
+        if (escrituraRemotaIniciada) {
+          const ambErr = new Error(`SIA_UPLOAD_OUTCOME_AMBIGUOUS: fallo durante escritura de ${docConfig.descripcion}: ${error.message}`);
+          ambErr.outcomeAmbiguous = true;
+          ambErr.code = 'SIA_UPLOAD_OUTCOME_AMBIGUOUS';
+          throw ambErr;
+        }
+        resultados[docConfig.nombre] = { exito: false, error: error.message };
       }
     }
 
     // ============================
-    // Paso 5: Verificación final
+    // Paso 5: Verificación posterior y registro de evidencias
     // ============================
+    const anexosPosteriores = await leerAnexosExistentesSia(page, selectors);
+    const verificacionPosteriorOk = anexosPosteriores.length >= anexosPrevios.length;
     const exitosos = Object.values(resultados).filter(r => r.exito).length;
-    log.info(`Carga completada: ${exitosos}/${DOCUMENTOS_SIA.length} documentos exitosos`);
+    log.info(`Carga completada: ${exitosos}/${DOCUMENTOS_SIA.length} documentos exitosos (anexos previos=${anexosPrevios.length}, posteriores=${anexosPosteriores.length})`);
 
-    // Screenshot final de confirmación
+    const finalShot = `sia_final_${codigoContrato}.png`;
     await page.screenshot({
-      path: path.join(SCREENSHOTS_DIR, `sia_final_${codigoContrato}.png`),
+      path: path.join(SCREENSHOTS_DIR, finalShot),
       fullPage: true
     });
+
+    const evidenciaFile = path.join(SCREENSHOTS_DIR, `sia_evidencia_${codigoContrato}_${Date.now()}.json`);
+    fs.writeFileSync(evidenciaFile, JSON.stringify({
+      modoOperacion,
+      codigoContrato,
+      numeroCuenta: options.numeroCuenta ?? null,
+      anexosPreviosCount: anexosPrevios.length,
+      anexosPosterioresCount: anexosPosteriores.length,
+      verificacionPosteriorOk,
+      documentosCargados: exitosos,
+      totalDocumentos: DOCUMENTOS_SIA.length,
+      detalle: resultados,
+      fecha: new Date().toISOString()
+    }, null, 2));
 
     return {
       exito: exitosos === DOCUMENTOS_SIA.length,
       documentosCargados: exitosos,
       totalDocumentos: DOCUMENTOS_SIA.length,
+      verificacionPosteriorOk,
+      anexosPreviosCount: anexosPrevios.length,
+      anexosPosterioresCount: anexosPosteriores.length,
       detalle: resultados,
-      screenshots: Object.values(resultados)
-        .filter(r => r.screenshot)
-        .map(r => r.screenshot)
+      evidenciaPath: evidenciaFile,
+      screenshots: [
+        ...Object.values(resultados).filter(r => r.screenshot).map(r => r.screenshot),
+        finalShot
+      ]
     };
 
   } catch (error) {
@@ -351,8 +440,12 @@ async function cargarDocumentosSIA(codigoContrato, archivos, options = {}) {
     await page.screenshot({
       path: path.join(SCREENSHOTS_DIR, `sia_error_fatal_${codigoContrato}_${Date.now()}.png`),
       fullPage: true
-    });
+    }).catch(() => {});
 
+    if (escrituraRemotaIniciada && !error.outcomeAmbiguous) {
+      error.outcomeAmbiguous = true;
+      error.code = error.code || 'SIA_UPLOAD_OUTCOME_AMBIGUOUS';
+    }
     throw error;
   } finally {
     await browser.close();

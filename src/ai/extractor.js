@@ -23,7 +23,81 @@ const openai = new OpenAI({
 const MODEL = process.env.OPENAI_MODEL || 'llama3.1'; // Modelo local por defecto
 
 /**
+ * Extractor determinista White-Box de solicitudes de correo institucional.
+ * No requiere LLM externo ni inventa campos ausentes; marca explícitamente ambigüedades.
+ */
+function extraerDatosCorreoDeterminista(asunto = '', cuerpo = '', remitente = '') {
+  const texto = `${asunto || ''}\n${cuerpo || ''}`;
+  const motivosAmbiguedad = [];
+
+  const contratosSet = new Set();
+  const reAlfanum = /\b(20\d{2}-[A-Z]{2,6}-\d{1,6})\b/gi;
+  const reNumAnio = /\b(?:CONTRATO|CTO\.?|REFERENCIA|NO\.?|#)\s*(?:NO\.?|N[°º]\.?|:|#)?\s*(\d{2,6}\s*-\s*20\d{2})\b/gi;
+  let m;
+  while ((m = reAlfanum.exec(texto)) !== null) {
+    contratosSet.add(m[1].toUpperCase().replace(/\s+/g, ''));
+  }
+  while ((m = reNumAnio.exec(texto)) !== null) {
+    contratosSet.add(m[1].replace(/\s+/g, ''));
+  }
+
+  const contratosDetectados = Array.from(contratosSet);
+  let contrato = 'NO_ENCONTRADO';
+  if (contratosDetectados.length === 1) {
+    contrato = contratosDetectados[0];
+  } else if (contratosDetectados.length > 1) {
+    contrato = contratosDetectados[0];
+    motivosAmbiguedad.push(`MULTIPLE_CONTRACTS_IN_EMAIL:${contratosDetectados.join(',')}`);
+  } else {
+    motivosAmbiguedad.push('CONTRACT_CODE_NOT_FOUND');
+  }
+
+  let numeroPago = 'NO_ENCONTRADO';
+  const mCuenta = texto.match(/\b(?:CUENTA(?:\s+DE\s+COBRO)?|PAGO)\s*(?:N[ÚU]MERO|NO\.?|N[°º]\.?|#|:)?\s*0*(\d{1,2})\b/i);
+  if (mCuenta) {
+    numeroPago = mCuenta[1];
+  } else {
+    motivosAmbiguedad.push('ACCOUNT_OR_PAYMENT_NUMBER_NOT_FOUND');
+  }
+
+  let numeroActa = 'NO_ENCONTRADO';
+  const mActa = texto.match(/\bACTA\s*(?:DE\s+PAGO\s*)?(?:N[ÚU]MERO|NO\.?|N[°º]\.?|#|:)?\s*0*(\d{1,3})\b/i);
+  if (mActa) {
+    numeroActa = mActa[1];
+  }
+
+  let contratista = 'NO_ENCONTRADO';
+  const mContratista = texto.match(/\b(?:CONTRATISTA|SOLICITANTE|NOMBRE(?:\s+COMPLETO)?)\s*:\s*([A-ZÁÉÍÓÚÑa-záéíóúñ0-9 .,&-]{4,80})/i);
+  if (mContratista) {
+    contratista = mContratista[1].split(/\r?\n/)[0].trim();
+  }
+
+  const mEmail = texto.match(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/);
+  const correo = (remitente && remitente.includes('@'))
+    ? remitente.trim()
+    : (mEmail ? mEmail[0].trim() : 'NO_ENCONTRADO');
+
+  const ambiguo = contratosDetectados.length !== 1 || numeroPago === 'NO_ENCONTRADO';
+  const confianza = !ambiguo
+    ? (contratista !== 'NO_ENCONTRADO' ? 95 : 85)
+    : (contrato !== 'NO_ENCONTRADO' ? 55 : 20);
+
+  return {
+    contrato,
+    contratista,
+    numeroPago,
+    numeroActa,
+    correo,
+    confianza,
+    ambiguo,
+    motivosAmbiguedad,
+    metodo: 'WHITE_BOX_DETERMINISTA'
+  };
+}
+
+/**
  * Extrae datos estructurados de un correo de solicitud de certificado.
+ * Prioriza extracción determinista White-Box; solo usa LLM si se habilita explícitamente.
  *
  * @param {string} asunto - Asunto del correo
  * @param {string} cuerpo - Cuerpo del correo
@@ -31,7 +105,16 @@ const MODEL = process.env.OPENAI_MODEL || 'llama3.1'; // Modelo local por defect
  * @returns {Promise<Object>} Datos extraídos
  */
 async function extraerDatosCorreo(asunto, cuerpo, remitente) {
-  log.info('Extrayendo datos del correo de solicitud...');
+  log.info('Extrayendo datos del correo de solicitud (White-Box First)...');
+
+  const determinista = extraerDatosCorreoDeterminista(asunto, cuerpo, remitente);
+  if (!determinista.ambiguo || process.env.ENABLE_EMAIL_LLM_FALLBACK !== 'true') {
+    log.info(`Datos extraídos de correo determinísticamente (confianza: ${determinista.confianza}%, ambiguo=${determinista.ambiguo})`, {
+      contrato: determinista.contrato,
+      numeroPago: determinista.numeroPago
+    });
+    return determinista;
+  }
 
   const prompt = `Eres un asistente de la Gobernación del Cauca que procesa solicitudes de certificados SIA Observa.
 
@@ -178,6 +261,7 @@ function esSolicitudCertificado(asunto, cuerpo) {
 }
 
 module.exports = {
+  extraerDatosCorreoDeterminista,
   extraerDatosCorreo,
   extraerDatosContrato,
   esSolicitudCertificado

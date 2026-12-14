@@ -170,7 +170,10 @@ function evaluarYPrepararDatosDocumentales({
   }
 
   const snap = persistedExpediente.analysisSnapshot;
-  const consolidado = snap.datosContratoConsolidados || persistedExpediente.datosContratoConsolidados || {};
+  const rawConsolidado = snap.datosContratoConsolidados || persistedExpediente.datosContratoConsolidados || {};
+  const consolidado = (rawConsolidado && typeof rawConsolidado.campos === 'object' && rawConsolidado.campos !== null)
+    ? rawConsolidado.campos
+    : rawConsolidado;
 
   const fContrato = unwrapField(consolidado, 'codigoContrato');
   const fProceso = unwrapField(consolidado, 'codigoProceso');

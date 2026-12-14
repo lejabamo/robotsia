@@ -27,21 +27,86 @@ const { workflowLogger } = require('../utils/logger');
 const log = workflowLogger('EMAIL');
 
 // ==========================================
-// Transporte SMTP (Mailpit en dev, Gmail en prod)
+// OAuth2 / XOAUTH2 Agnóstico de Proveedor (M365, Google Workspace, etc.)
+// ==========================================
+let oauth2Cache = { accessToken: null, expiresAt: 0 };
+
+function resetOAuth2Cache() {
+  oauth2Cache = { accessToken: null, expiresAt: 0 };
+}
+
+function buildXoauth2Token(user, accessToken) {
+  if (!user || !accessToken) {
+    throw new Error('XOAUTH2_PARAMS_MISSING: Se requiere usuario y access_token para construir SASL XOAUTH2');
+  }
+  return Buffer.from(`user=${user}\x01auth=Bearer ${accessToken}\x01\x01`, 'utf8').toString('base64');
+}
+
+async function obtenerAccessTokenOAuth2({ fetchFn = null } = {}) {
+  const now = Date.now();
+  if (oauth2Cache.accessToken && oauth2Cache.expiresAt > now + 60000) {
+    return oauth2Cache.accessToken;
+  }
+
+  const tokenUrl = String(process.env.EMAIL_OAUTH2_TOKEN_URL || '').trim();
+  const clientId = String(process.env.EMAIL_OAUTH2_CLIENT_ID || '').trim();
+  const clientSecret = String(process.env.EMAIL_OAUTH2_CLIENT_SECRET || '').trim();
+  const refreshToken = String(process.env.EMAIL_OAUTH2_REFRESH_TOKEN || '').trim();
+  const scope = String(process.env.EMAIL_OAUTH2_SCOPE || '').trim();
+
+  if (!tokenUrl || !clientId || !refreshToken) {
+    throw new Error('EMAIL_OAUTH2_CONFIG_INCOMPLETE: Configure EMAIL_OAUTH2_TOKEN_URL, EMAIL_OAUTH2_CLIENT_ID y EMAIL_OAUTH2_REFRESH_TOKEN');
+  }
+
+  const params = new URLSearchParams({
+    grant_type: 'refresh_token',
+    client_id: clientId,
+    refresh_token: refreshToken
+  });
+  if (clientSecret) params.set('client_secret', clientSecret);
+  if (scope) params.set('scope', scope);
+
+  const doFetch = fetchFn || global.fetch;
+  const response = await doFetch(tokenUrl, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: params.toString()
+  });
+
+  if (!response.ok) {
+    throw new Error(`EMAIL_OAUTH2_TOKEN_ERROR: Proveedor OAuth2 respondió HTTP ${response.status}`);
+  }
+
+  const data = await response.json();
+  if (!data || !data.access_token) {
+    throw new Error('EMAIL_OAUTH2_TOKEN_INVALID: Respuesta OAuth2 sin access_token');
+  }
+
+  const expiresInSec = parseInt(data.expires_in || '3600', 10);
+  oauth2Cache = {
+    accessToken: data.access_token,
+    expiresAt: now + Math.max(60, expiresInSec) * 1000
+  };
+  return oauth2Cache.accessToken;
+}
+
+// ==========================================
+// Transporte SMTP (Mailpit en dev, Institucional en prod)
 // ==========================================
 let transporter = null;
 
 /**
  * Crea o reutiliza el transporte SMTP configurado.
- * Se configura automáticamente según SMTP_HOST del entorno.
+ * Soporta password, none y oauth2_xoauth2 (agnóstico de proveedor).
  */
-function getTransporter() {
-  if (transporter) return transporter;
-
+async function getTransporterAsync() {
   const smtpAuthMode = String(process.env.SMTP_AUTH_MODE || 'password').trim().toLowerCase();
-  if (smtpAuthMode !== 'password' && smtpAuthMode !== 'none') {
-    throw new Error(`SMTP_AUTH_MODE_NOT_SUPPORTED: Modo SMTP "${smtpAuthMode}" no implementado en RC2 (use "password" o "none")`);
+  if (!['password', 'none', 'oauth2_xoauth2'].includes(smtpAuthMode)) {
+    throw new Error(`SMTP_AUTH_MODE_NOT_SUPPORTED: Modo SMTP "${smtpAuthMode}" no soportado (use "password", "oauth2_xoauth2" o "none")`);
   }
+
+  // En OAuth2 no cachear el transporter de forma indefinida para renovar token cuando venza
+  if (transporter && smtpAuthMode !== 'oauth2_xoauth2') return transporter;
 
   let smtpHost = process.env.SMTP_HOST || 'localhost';
   if (smtpHost === 'mailpit' && !fs.existsSync('/.dockerenv')) {
@@ -65,18 +130,70 @@ function getTransporter() {
       secure: false,
       ignoreTLS: true,
     });
-  } else {
-    log.info(`📧 Correo configurado en modo SMTP (${smtpHost}:${smtpPort}, secure=${smtpSecure}, authMode=${smtpAuthMode})`);
-    transporter = nodemailer.createTransport({
-      host: smtpHost,
-      port: smtpPort,
-      secure: smtpSecure,
-      requireTLS: process.env.SMTP_TLS !== 'false' && !smtpSecure,
-      tls: { rejectUnauthorized: smtpTlsReject },
-      auth: (smtpAuthMode === 'password' && smtpUser) ? { user: smtpUser, pass: smtpPass } : undefined,
-    });
+    return transporter;
   }
 
+  let authConfig;
+  if (smtpAuthMode === 'oauth2_xoauth2') {
+    if (!smtpUser) {
+      throw new Error('SMTP_OAUTH2_USER_MISSING: Configure SMTP_USER o IMAP_USER para autenticación OAuth2');
+    }
+    const accessToken = await obtenerAccessTokenOAuth2();
+    authConfig = {
+      type: 'OAuth2',
+      user: smtpUser,
+      accessToken
+    };
+  } else if (smtpAuthMode === 'password' && smtpUser) {
+    authConfig = { user: smtpUser, pass: smtpPass };
+  }
+
+  log.info(`📧 Correo configurado en modo SMTP (${smtpHost}:${smtpPort}, secure=${smtpSecure}, authMode=${smtpAuthMode})`);
+  const created = nodemailer.createTransport({
+    host: smtpHost,
+    port: smtpPort,
+    secure: smtpSecure,
+    requireTLS: process.env.SMTP_TLS !== 'false' && !smtpSecure,
+    tls: { rejectUnauthorized: smtpTlsReject },
+    auth: authConfig,
+  });
+  if (smtpAuthMode !== 'oauth2_xoauth2') {
+    transporter = created;
+  }
+  return created;
+}
+
+function getTransporter() {
+  const smtpAuthMode = String(process.env.SMTP_AUTH_MODE || 'password').trim().toLowerCase();
+  if (smtpAuthMode === 'oauth2_xoauth2') {
+    return getTransporterAsync();
+  }
+  if (transporter) return transporter;
+  if (!['password', 'none'].includes(smtpAuthMode)) {
+    throw new Error(`SMTP_AUTH_MODE_NOT_SUPPORTED: Modo SMTP "${smtpAuthMode}" no soportado (use "password", "oauth2_xoauth2" o "none")`);
+  }
+  let smtpHost = process.env.SMTP_HOST || 'localhost';
+  if (smtpHost === 'mailpit' && !fs.existsSync('/.dockerenv')) {
+    smtpHost = 'localhost';
+  }
+  const smtpPort = parseInt(process.env.SMTP_PORT || '587', 10);
+  const smtpUser = process.env.SMTP_USER || process.env.IMAP_USER || '';
+  const smtpPass = process.env.SMTP_PASS || process.env.IMAP_PASS || '';
+  const smtpSecure = process.env.SMTP_SECURE === 'true' || smtpPort === 465;
+  const smtpTlsReject = process.env.SMTP_TLS_REJECT_UNAUTHORIZED !== 'false';
+  if (process.env.BLOCK_EXTERNAL_INTEGRATIONS !== 'false' && smtpHost !== 'mailpit' && smtpHost !== 'localhost') {
+    throw new Error(`Envío SMTP externo bloqueado por interruptor maestro (host: ${smtpHost})`);
+  }
+  transporter = (smtpHost === 'mailpit' || smtpHost === 'localhost')
+    ? nodemailer.createTransport({ host: smtpHost, port: smtpPort, secure: false, ignoreTLS: true })
+    : nodemailer.createTransport({
+        host: smtpHost,
+        port: smtpPort,
+        secure: smtpSecure,
+        requireTLS: process.env.SMTP_TLS !== 'false' && !smtpSecure,
+        tls: { rejectUnauthorized: smtpTlsReject },
+        auth: (smtpAuthMode === 'password' && smtpUser) ? { user: smtpUser, pass: smtpPass } : undefined,
+      });
   return transporter;
 }
 
@@ -124,7 +241,7 @@ async function enviarCorreo(options = {}) {
     return { exito: true, simulado: true, messageId: `sim-${Date.now()}`, to, subject };
   }
 
-  const mail = getTransporter();
+  const mail = await getTransporterAsync();
   const from = process.env.SMTP_FROM || process.env.SMTP_USER || process.env.IMAP_USER || process.env.GMAIL_USER || 'no-reply@sia.local';
 
   try {
@@ -245,8 +362,8 @@ async function leerCorreosImap({ query = 'UNSEEN', maxResults = 10 }) {
   }
 
   const authMode = String(process.env.IMAP_AUTH_MODE || 'password').trim().toLowerCase();
-  if (authMode !== 'password') {
-    throw new Error(`IMAP_AUTH_MODE_NOT_SUPPORTED: Modo IMAP "${authMode}" no implementado en RC2 (autenticación soportada: "password"; para OAuth2/XOAUTH2 se requiere extensión futura)`);
+  if (authMode !== 'password' && authMode !== 'oauth2_xoauth2') {
+    throw new Error(`IMAP_AUTH_MODE_NOT_SUPPORTED: Modo IMAP "${authMode}" no soportado (use "password" o "oauth2_xoauth2")`);
   }
 
   const imap = require('imap-simple');
@@ -257,23 +374,34 @@ async function leerCorreosImap({ query = 'UNSEEN', maxResults = 10 }) {
   const imapTls = process.env.IMAP_TLS !== 'false';
   const mailbox = String(process.env.IMAP_MAILBOX || 'INBOX').trim() || 'INBOX';
   const readOnly = process.env.IMAP_READ_ONLY !== 'false';
+  const imapUser = String(process.env.IMAP_USER || '').trim();
 
-  const imapConfig = {
-    imap: {
-      user: process.env.IMAP_USER,
-      password: process.env.IMAP_PASS,
-      host: imapHost,
-      port: imapPort,
-      tls: imapTls,
-      tlsOptions: { rejectUnauthorized: process.env.IMAP_REJECT_UNAUTHORIZED === 'false' ? false : true },
-      authTimeout: parseInt(process.env.IMAP_AUTH_TIMEOUT_MS || '30000', 10)
-    }
-  };
-
-  if (!imapConfig.imap.host || !imapConfig.imap.user || !imapConfig.imap.password) {
-    log.warn('Parámetros IMAP incompletos (IMAP_HOST, IMAP_USER o IMAP_PASS). Omitiendo lectura.');
+  if (!imapHost || !imapUser) {
+    log.warn('Parámetros IMAP incompletos (IMAP_HOST o IMAP_USER). Omitiendo lectura.');
     return [];
   }
+
+  const imapConnOptions = {
+    user: imapUser,
+    host: imapHost,
+    port: imapPort,
+    tls: imapTls,
+    tlsOptions: { rejectUnauthorized: process.env.IMAP_REJECT_UNAUTHORIZED === 'false' ? false : true },
+    authTimeout: parseInt(process.env.IMAP_AUTH_TIMEOUT_MS || '30000', 10)
+  };
+
+  if (authMode === 'oauth2_xoauth2') {
+    const accessToken = await obtenerAccessTokenOAuth2();
+    imapConnOptions.xoauth2 = buildXoauth2Token(imapUser, accessToken);
+  } else {
+    if (!process.env.IMAP_PASS) {
+      log.warn('Parámetros IMAP incompletos (IMAP_PASS requerido en modo password). Omitiendo lectura.');
+      return [];
+    }
+    imapConnOptions.password = process.env.IMAP_PASS;
+  }
+
+  const imapConfig = { imap: imapConnOptions };
 
   let connection;
   try {
@@ -384,30 +512,38 @@ async function verificarConectividadCorreo({ tipo = 'imap' } = {}) {
     const decision = evaluateEmailImapAccess();
     if (!decision.allowed) return { ok: false, bloqueado: true, code: decision.code, reason: decision.reason };
     const authMode = String(process.env.IMAP_AUTH_MODE || 'password').trim().toLowerCase();
-    if (authMode !== 'password') {
-      return { ok: false, code: 'IMAP_AUTH_MODE_NOT_SUPPORTED', reason: `Modo "${authMode}" no implementado en RC2` };
+    if (authMode !== 'password' && authMode !== 'oauth2_xoauth2') {
+      return { ok: false, code: 'IMAP_AUTH_MODE_NOT_SUPPORTED', reason: `Modo "${authMode}" no soportado` };
     }
     const imap = require('imap-simple');
     const host = String(process.env.IMAP_HOST || '').trim();
+    const user = String(process.env.IMAP_USER || '').trim();
     const mailbox = String(process.env.IMAP_MAILBOX || 'INBOX').trim() || 'INBOX';
-    if (!host || !process.env.IMAP_USER || !process.env.IMAP_PASS) {
-      return { ok: false, code: 'IMAP_CONFIG_INCOMPLETE', reason: 'Faltan IMAP_HOST, IMAP_USER o IMAP_PASS' };
+    if (!host || !user) {
+      return { ok: false, code: 'IMAP_CONFIG_INCOMPLETE', reason: 'Faltan IMAP_HOST o IMAP_USER' };
+    }
+    const connCfg = {
+      user,
+      host,
+      port: parseInt(process.env.IMAP_PORT || '993', 10),
+      tls: process.env.IMAP_TLS !== 'false',
+      tlsOptions: { rejectUnauthorized: process.env.IMAP_REJECT_UNAUTHORIZED === 'false' ? false : true },
+      authTimeout: parseInt(process.env.IMAP_AUTH_TIMEOUT_MS || '15000', 10)
+    };
+    if (authMode === 'oauth2_xoauth2') {
+      const accessToken = await obtenerAccessTokenOAuth2();
+      connCfg.xoauth2 = buildXoauth2Token(user, accessToken);
+    } else {
+      if (!process.env.IMAP_PASS) {
+        return { ok: false, code: 'IMAP_CONFIG_INCOMPLETE', reason: 'Falta IMAP_PASS' };
+      }
+      connCfg.password = process.env.IMAP_PASS;
     }
     let conn;
     try {
-      conn = await imap.connect({
-        imap: {
-          user: process.env.IMAP_USER,
-          password: process.env.IMAP_PASS,
-          host,
-          port: parseInt(process.env.IMAP_PORT || '993', 10),
-          tls: process.env.IMAP_TLS !== 'false',
-          tlsOptions: { rejectUnauthorized: process.env.IMAP_REJECT_UNAUTHORIZED === 'false' ? false : true },
-          authTimeout: parseInt(process.env.IMAP_AUTH_TIMEOUT_MS || '15000', 10)
-        }
-      });
+      conn = await imap.connect({ imap: connCfg });
       const box = await conn.openBox(mailbox, true);
-      return { ok: true, tipo: 'imap', host, mailbox, readOnly: true, totalMensajes: box?.messages?.total ?? null };
+      return { ok: true, tipo: 'imap', host, mailbox, authMode, readOnly: true, totalMensajes: box?.messages?.total ?? null };
     } finally {
       if (conn) { try { conn.end(); } catch (_e) {} }
     }
@@ -423,13 +559,14 @@ async function verificarConectividadCorreo({ tipo = 'imap' } = {}) {
       return { ok: false, bloqueado: true, code: 'EMAIL_SMTP_DISABLED' };
     }
     resetTransporter();
-    const mail = getTransporter();
+    const mail = await getTransporterAsync();
     await mail.verify();
     return {
       ok: true,
       tipo: 'smtp',
       host: process.env.SMTP_HOST,
       port: parseInt(process.env.SMTP_PORT || '587', 10),
+      authMode: String(process.env.SMTP_AUTH_MODE || 'password').trim().toLowerCase(),
       destinatariosPermitidosCount: policy.efectivo.destinatariosPermitidosCount
     };
   }
@@ -443,4 +580,8 @@ module.exports = {
   marcarComoLeido,
   verificarConectividadCorreo,
   resetTransporter,
+  buildXoauth2Token,
+  obtenerAccessTokenOAuth2,
+  resetOAuth2Cache,
+  getTransporterAsync
 };

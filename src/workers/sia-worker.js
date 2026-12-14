@@ -166,12 +166,110 @@ async function procesarCargaSIA(job, deps = {}) {
     factura: gate.archivosAutorizados.informe_contratista.ruta
   };
 
-  const resultado = await uploadFn(contrato || solicitud?.contrato, archivosParaSia, {
-    headless: true,
+  // Registrar inicio de operación remota ANTES de ejecutar escritura (trazabilidad ante caída o pérdida de conexión)
+  expedienteRepository.registrarOperacionCarga({
     expedienteId: gate.expedienteId,
     versionConcurrencia: gate.versionConcurrencia,
-    trazabilidadArchivos: gate.archivosAutorizados
+    claveIdempotencia: gate.uploadIdempKey,
+    estadoOperacion: 'EN_CURSO',
+    resultado: {
+      iniciadaEn: new Date().toISOString(),
+      autorizadoPor: gate.autorizacion?.responsable || null,
+      confirmadoPor: job.data.confirmadoPor || job.data.disparadoPor || null
+    }
   });
+
+  let resultado;
+  try {
+    resultado = await uploadFn(contrato || solicitud?.contrato, archivosParaSia, {
+      headless: true,
+      expedienteId: gate.expedienteId,
+      numeroCuenta: cuentaObjetivo,
+      versionConcurrencia: gate.versionConcurrencia,
+      trazabilidadArchivos: gate.archivosAutorizados
+    });
+  } catch (err) {
+    // Protección crítica RC3: ante error tras iniciar escritura o resultado ambiguo/timeout,
+    // JAMÁS reintentar automáticamente una escritura remota de estado incierto.
+    const esAmbiguo = Boolean(
+      err.outcomeAmbiguous
+      || err.code === 'SIA_UPLOAD_OUTCOME_AMBIGUOUS'
+      || /timeout|disconnect|network|ECONNRESET|ETIMEDOUT|Target closed/i.test(String(err.message || ''))
+    );
+
+    if (esAmbiguo) {
+      expedienteRepository.registrarOperacionCarga({
+        expedienteId: gate.expedienteId,
+        versionConcurrencia: gate.versionConcurrencia,
+        claveIdempotencia: gate.uploadIdempKey,
+        estadoOperacion: 'AMBIGUA_REQUIERE_VERIFICACION',
+        resultado: {
+          error: err.message,
+          detectadoEn: new Date().toISOString(),
+          requiereVerificacionRemota: true
+        }
+      });
+
+      auditoriaRepo.registrar(
+        solicitudId,
+        'CARGA_SIA',
+        'SIA_UPLOAD_OUTCOME_AMBIGUOUS',
+        `Resultado ambiguo o pérdida de conexión durante carga SIA para ${gate.expedienteId} (v${gate.versionConcurrencia}). Se detiene sin reintento automático: verifique el estado en SIA Observa antes de reintentar.`,
+        'error',
+        null,
+        { expedienteId: gate.expedienteId, versionConcurrencia: gate.versionConcurrencia, error: err.message }
+      );
+
+      await transicionarFn(solicitudId, 'requiere_correccion_documentos');
+
+      return {
+        exito: false,
+        bloqueado: true,
+        resultadoAmbiguo: true,
+        estadoOperacional: 'UPLOAD_OUTCOME_AMBIGUOUS_VERIFY_BEFORE_RETRY',
+        expedienteId: gate.expedienteId,
+        versionConcurrencia: gate.versionConcurrencia,
+        motivosBloqueo: ['SIA_UPLOAD_OUTCOME_AMBIGUOUS_VERIFY_BEFORE_RETRY']
+      };
+    }
+
+    throw err;
+  }
+
+  // Si SIA retornó modo DRY_RUN / solo navegación, JAMÁS marcar carga_completada
+  if (resultado && (resultado.dryRun || resultado.navegacionSoloLectura)) {
+    expedienteRepository.registrarOperacionCarga({
+      expedienteId: gate.expedienteId,
+      versionConcurrencia: gate.versionConcurrencia,
+      claveIdempotencia: gate.uploadIdempKey,
+      estadoOperacion: 'DRY_RUN_SOLO_LECTURA',
+      resultado: {
+        dryRun: true,
+        navegacionExitosa: Boolean(resultado.navegacionExitosa),
+        evidencias: resultado.screenshots || []
+      }
+    });
+    auditoriaRepo.registrar(
+      solicitudId,
+      'CARGA_SIA',
+      'SIA_DRY_RUN_COMPLETED',
+      `Navegación SIA Observa en modo DRY_RUN verificada para ${gate.expedienteId} (0 archivos cargados)`,
+      'info'
+    );
+    await transicionarFn(solicitudId, 'integracion_deshabilitada', null, {
+      faseOverride: 'carga_sia',
+      progresoOverride: 55
+    });
+    return {
+      ...resultado,
+      exito: false,
+      bloqueado: true,
+      dryRun: true,
+      estadoOperacional: 'SIA_DRY_RUN_SOLO_LECTURA',
+      expedienteId: gate.expedienteId,
+      versionConcurrencia: gate.versionConcurrencia
+    };
+  }
 
   if (resultado && resultado.exito) {
     expedienteRepository.registrarOperacionCarga({
@@ -182,6 +280,7 @@ async function procesarCargaSIA(job, deps = {}) {
       resultado: {
         documentosCargados: resultado.documentosCargados,
         totalDocumentos: resultado.totalDocumentos,
+        verificacionPosteriorOk: resultado.verificacionPosteriorOk ?? null,
         simulado: Boolean(resultado.simulado)
       }
     });
@@ -217,7 +316,28 @@ async function procesarCargaSIA(job, deps = {}) {
     };
   }
 
-  throw new Error(`Carga SIA incompleta: ${resultado?.documentosCargados || 0}/${resultado?.totalDocumentos || 3}`);
+  // Si quedó parcial (p.ej. 2/4 cargados), marcar como AMBIGUA para no repetir ciegamente
+  expedienteRepository.registrarOperacionCarga({
+    expedienteId: gate.expedienteId,
+    versionConcurrencia: gate.versionConcurrencia,
+    claveIdempotencia: gate.uploadIdempKey,
+    estadoOperacion: 'AMBIGUA_REQUIERE_VERIFICACION',
+    resultado: {
+      documentosCargados: resultado?.documentosCargados || 0,
+      totalDocumentos: resultado?.totalDocumentos || 3,
+      detalle: resultado?.detalle || null
+    }
+  });
+  await transicionarFn(solicitudId, 'requiere_correccion_documentos');
+  return {
+    exito: false,
+    bloqueado: true,
+    resultadoAmbiguo: true,
+    estadoOperacional: 'UPLOAD_OUTCOME_AMBIGUOUS_VERIFY_BEFORE_RETRY',
+    expedienteId: gate.expedienteId,
+    versionConcurrencia: gate.versionConcurrencia,
+    motivosBloqueo: [`SIA_PARTIAL_UPLOAD:${resultado?.documentosCargados || 0}/${resultado?.totalDocumentos || 3}`]
+  };
 }
 
 module.exports = { procesarCargaSIA };

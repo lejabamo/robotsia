@@ -253,7 +253,7 @@ CREATE TABLE IF NOT EXISTS expediente_operaciones_carga (
     expediente_id TEXT NOT NULL,
     version_concurrencia INTEGER NOT NULL,
     clave_idempotencia TEXT NOT NULL,
-    estado_operacion TEXT NOT NULL CHECK(estado_operacion IN ('COMPLETADA','BLOQUEADA','ERROR')),
+    estado_operacion TEXT NOT NULL CHECK(estado_operacion IN ('EN_CURSO','COMPLETADA','BLOQUEADA','ERROR','AMBIGUA_REQUIERE_VERIFICACION','DRY_RUN_SOLO_LECTURA')),
     resultado_json TEXT,
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
     FOREIGN KEY (expediente_id) REFERENCES expedientes_sia(expediente_id) ON DELETE CASCADE,
@@ -349,6 +349,31 @@ class SqliteExpedienteRepository extends IExpedienteRepository {
                 INSERT OR IGNORE INTO v2_schema_migrations (version, name)
                 VALUES (?, ?)
             `).run(SCHEMA_VERSION, SCHEMA_MIGRATION_V2_NAME);
+
+            // Migración no destructiva de CHECK constraint en expediente_operaciones_carga (bases existentes)
+            const opTbl = this.db.prepare(
+                "SELECT sql FROM sqlite_master WHERE type='table' AND name='expediente_operaciones_carga'"
+            ).get();
+            if (opTbl && opTbl.sql && !opTbl.sql.includes('AMBIGUA_REQUIERE_VERIFICACION')) {
+                this.db.exec(`
+                    CREATE TABLE expediente_operaciones_carga_rc3 (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        expediente_id TEXT NOT NULL,
+                        version_concurrencia INTEGER NOT NULL,
+                        clave_idempotencia TEXT NOT NULL,
+                        estado_operacion TEXT NOT NULL CHECK(estado_operacion IN ('EN_CURSO','COMPLETADA','BLOQUEADA','ERROR','AMBIGUA_REQUIERE_VERIFICACION','DRY_RUN_SOLO_LECTURA')),
+                        resultado_json TEXT,
+                        created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+                        FOREIGN KEY (expediente_id) REFERENCES expedientes_sia(expediente_id) ON DELETE CASCADE,
+                        UNIQUE(expediente_id, version_concurrencia, clave_idempotencia)
+                    );
+                    INSERT INTO expediente_operaciones_carga_rc3 (id, expediente_id, version_concurrencia, clave_idempotencia, estado_operacion, resultado_json, created_at)
+                    SELECT id, expediente_id, version_concurrencia, clave_idempotencia, estado_operacion, resultado_json, created_at
+                    FROM expediente_operaciones_carga;
+                    DROP TABLE expediente_operaciones_carga;
+                    ALTER TABLE expediente_operaciones_carga_rc3 RENAME TO expediente_operaciones_carga;
+                `);
+            }
         });
         tx();
         return this.obtenerVersionEsquema();
@@ -986,9 +1011,18 @@ class SqliteExpedienteRepository extends IExpedienteRepository {
 
     registrarOperacionCarga({ expedienteId, versionConcurrencia, claveIdempotencia, estadoOperacion, resultado = null }) {
         const res = this.db.prepare(`
-            INSERT OR IGNORE INTO expediente_operaciones_carga (
+            INSERT INTO expediente_operaciones_carga (
                 expediente_id, version_concurrencia, clave_idempotencia, estado_operacion, resultado_json
             ) VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT(expediente_id, version_concurrencia, clave_idempotencia) DO UPDATE SET
+                estado_operacion = CASE
+                    WHEN expediente_operaciones_carga.estado_operacion = 'COMPLETADA' THEN 'COMPLETADA'
+                    ELSE excluded.estado_operacion
+                END,
+                resultado_json = CASE
+                    WHEN expediente_operaciones_carga.estado_operacion = 'COMPLETADA' THEN expediente_operaciones_carga.resultado_json
+                    ELSE excluded.resultado_json
+                END
         `).run(
             expedienteId,
             versionConcurrencia,
