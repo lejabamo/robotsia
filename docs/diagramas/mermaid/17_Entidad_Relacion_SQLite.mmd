@@ -1,0 +1,18 @@
+erDiagram
+  usuarios ||--o{ auditoria : registra
+  solicitudes ||--o{ auditoria : genera
+  solicitudes ||--o{ supervisiones : requiere
+  solicitudes ||--o{ jobs : ejecuta
+  solicitudes ||--o{ correos_procesados : origina
+  solicitudes ||--o{ documentos_generados : produce
+  solicitudes ||--o{ borradores_respuesta : prepara
+  solicitudes ||--o{ expedientes_sia : analiza
+  expedientes_sia ||--o{ expediente_archivos_fisicos : contiene
+  expedientes_sia ||--o{ expediente_segmentos_logicos : descompone
+  expedientes_sia ||--o{ expediente_campos_consolidados : consolida
+  expedientes_sia ||--o{ expediente_anomalias_conflictos : detecta
+  expedientes_sia ||--o{ expediente_seleccion_activa : selecciona
+  expedientes_sia ||--o{ expediente_decisiones_humanas : audita
+  expedientes_sia ||--o{ expediente_archivos_derivados : deriva
+  expedientes_sia ||--o{ expediente_operaciones_carga : controla
+  expedientes_sia ||--o{ expediente_eventos_dominio : emite

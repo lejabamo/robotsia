@@ -1,0 +1,32 @@
+flowchart TB
+  subgraph API["Backend API (src/server.js + src/api/)"]
+    Auth["auth.js (JWT + RBAC)"]
+    ExpR["expediente-routes.js"]
+    Ctrl["integration-controls.js (Fail-Closed)"]
+  end
+  subgraph CORE["Nucleo Documental V2 (src/v2/)"]
+    Bridge["DocumentBrainBridge.js"]
+    UseCase["AnalizarExpedienteDocumentalUseCase"]
+    Classif["RuleBasedDocumentClassifier + CuentaPeriodoResolver"]
+    Meta["ContractMetadataExtractor + DocumentTextSanitizer"]
+    DocGen["InstitutionalDocumentGenerator (AGENT-02)"]
+    Ocr["LocalPdfOcrAdapter (AGENT-03)"]
+    Repo["SqliteExpedienteRepository"]
+  end
+  subgraph WORK["Workers y Servicios (src/workers/, src/playwright/, src/services/)"]
+    W["8 Workers BullMQ"]
+    PW["secop-download.js / sia-upload.js"]
+    Mail["email-service.js (IMAP/SMTP/OAuth2) + extractor.js"]
+  end
+  Auth --> ExpR --> Bridge
+  ExpR --> DocGen
+  ExpR --> Mail
+  Bridge --> Ocr --> UseCase
+  UseCase --> Classif
+  UseCase --> Meta
+  UseCase --> Repo
+  W --> Bridge
+  W --> PW
+  W --> Mail
+  Ctrl -.-> PW
+  Ctrl -.-> Mail

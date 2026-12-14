@@ -33,7 +33,7 @@ El Worker `secop-download` operó con éxito:
 
 ## 4. EVIDENCIA DE DESCARGAS
 Volumen Docker: `worker_downloads` (`/app/downloads/1731-2026`).
-Ubicación accesible desde el workspace local: [downloads/1731-2026](file:///c:/Users/jefes/OneDrive/Desktop/Automatizacion%20SIA/downloads/1731-2026)
+Ubicación accesible desde el workspace local: `downloads/<contrato>` (volumen montado en desarrollo, no versionado en Git).
 
 Ejemplo de archivos obtenidos (Evidencia visual confirmada, PDFs legibles):
 - `1731-2026_Doc0_ACTA DE INICIO - Estiven Mendez.pdf` (382 KB)

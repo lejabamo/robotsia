@@ -1,0 +1,7 @@
+flowchart LR
+  Op["Operador SIA Observa"] -->|Gestiona tramites, conflictos, certificados y respuestas| RS["RobotSIA 2.1 RC3\n(Sistema de Automatizacion Asistida)"]
+  Ing["Ingeniero de Soporte"] -->|Diagnostico, colas, integraciones| RS
+  Adm["Administrador Tecnico"] -->|Usuarios, roles, seguridad, respaldos| RS
+  RS -->|Solo lectura / descarga\n[Pendiente calibracion SECOP-01]| SECOP["SECOP II\n(Portal Contratacion)"]
+  RS -->|Navegacion / DRY_RUN / Carga autorizada\n[Pendiente calibracion SIA-01]| SIA["SIA Observa\n(Auditoria General)"]
+  RS -->|IMAP solo lectura / SMTP lista blanca\n[Pendiente calibracion MAIL-01..03]| MAIL["Buzon Institucional\ninfraestructura.sise@cauca.gov.co"]

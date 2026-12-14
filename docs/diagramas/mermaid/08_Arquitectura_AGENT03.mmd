@@ -1,0 +1,11 @@
+flowchart LR
+  PDF["PDF Original (Inmutable)"] --> Det["detectPagesNeedingOcr\nPaginas < 40 caracteres"]
+  Det -->|Texto nativo suficiente| Nat["Retorna paginas nativas\n(0 OCR)"]
+  Det -->|Paginas sin texto| Cache{"Cache SQLite\nocr_artefactos\n(por SHA-256)"}
+  Cache -->|Hit + hash valido| Hit["Retorna artefacto en cache\n(fromCache=true)"]
+  Cache -->|Miss| Lim["Validar limites\n<=25 MB, <=25 pags, timeout"]
+  Lim --> Pop["pdftoppm (Poppler)\nPNG 200 DPI selectivo"]
+  Pop --> Tes["tesseract -l spa --psm 6 tsv\nTexto + confianza por palabra"]
+  Tes --> Qual["Calidad OCR\nOK / AMBIGUOUS / INSUFFICIENT"]
+  Qual --> Side["_ocr/<hash16>_ocr.json\n+ INSERT ocr_artefactos"]
+  Qual -->|Ambiguo / Conf < 70%| Gate["OCR_REQUIRES_HUMAN_REVIEW\nBloquea completitud automatica"]

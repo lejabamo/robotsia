@@ -1,0 +1,8 @@
+flowchart LR
+  Host["Host 127.0.0.1:APP_PORT"] -->|Port Mapping| NetF["preprod-frontend\n(bridge)"]
+  NetF --> App["preprod-app"]
+  App --> NetB["preprod-backend\n(bridge · internal: true)"]
+  NetB --> Redis["preprod-redis\n(AISLADO)"]
+  NetB --> Workers["preprod-workers"]
+  Workers --> NetE["preprod-egress\n(bridge salida controlada)"]
+  NetE -.-> Internet["SECOP / SIA / Correo"]

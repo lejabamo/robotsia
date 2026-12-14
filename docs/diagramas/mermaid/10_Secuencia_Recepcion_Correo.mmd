@@ -1,0 +1,15 @@
+sequenceDiagram
+  participant W as email-worker
+  participant C as integration-controls
+  participant E as email-service (IMAP RO)
+  participant X as extractor.js (White-Box)
+  participant DB as SQLite
+  W->>C: evaluateEmailImapAccess()
+  C-->>W: allowed / blocked (Fail-Closed)
+  W->>E: leerCorreos(IMAP_READ_ONLY=true)
+  E-->>W: mensajes sin modificar buzon
+  W->>DB: correosProcesados.yaProcesado(hash)
+  W->>X: extraerDatosCorreoDeterminista()
+  X-->>W: contrato, cuenta, confianza
+  W->>DB: solicitudes.crear(pendiente_aprobacion)
+  W->>DB: registrar correos_procesados + auditoria

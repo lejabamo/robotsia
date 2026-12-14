@@ -21,10 +21,15 @@ coverage/
 TestSIA/
 fixtures/
 docs/
+site/
+.github/
+.venv*/
 deploy/
 scripts/
 !scripts/check-integrations.js
 *.md
 *.ps1
+mkdocs.yml
+requirements-docs.txt
 src/v1/tests/
 src/v2/tests/

@@ -1,0 +1,84 @@
+site_name: RobotSIA 2.1 RC3 — Documentación Institucional
+site_url: https://lejabamo.github.io/robotsia/
+repo_url: https://github.com/lejabamo/robotsia
+repo_name: lejabamo/robotsia
+site_description: Portal de documentación técnica, operativa y de transferencia tecnológica de RobotSIA — Secretaría de Educación y Cultura del Cauca.
+site_author: Servicios Informáticos del Sector Educativo — Gobernación del Cauca
+docs_dir: docs
+site_dir: site
+
+exclude_docs: |
+  architecture/**
+  delivery-rc2/**
+  delivery-rc3/**
+  diagramas/mermaid/**
+  transferencia/SHA256SUMS_DOCUMENTACION.txt
+
+theme:
+  name: material
+  language: es
+  palette:
+    - scheme: default
+      primary: indigo
+      accent: deep orange
+      toggle:
+        icon: material/brightness-7
+        name: Cambiar a modo oscuro
+    - scheme: slate
+      primary: indigo
+      accent: deep orange
+      toggle:
+        icon: material/brightness-4
+        name: Cambiar a modo claro
+  features:
+    - navigation.sections
+    - navigation.expand
+    - navigation.top
+    - navigation.indexes
+    - search.suggest
+    - search.highlight
+    - content.code.copy
+    - toc.follow
+
+plugins:
+  - search:
+      lang: es
+
+markdown_extensions:
+  - admonition
+  - pymdownx.details
+  - pymdownx.superfences
+  - pymdownx.highlight:
+      anchor_linenums: true
+  - pymdownx.inlinehilite
+  - pymdownx.tabbed:
+      alternate_style: true
+  - tables
+  - toc:
+      permalink: true
+
+nav:
+  - Inicio: index.md
+  - Qué es RobotSIA: usuario/que-es-robotsia.md
+  - Capacidades: usuario/capacidades.md
+  - Arquitectura: arquitectura/index.md
+  - Flujo bot-humano: usuario/flujo-bot-humano.md
+  - Instalación y Configuración:
+      - Primeros pasos: instalacion/primeros-pasos.md
+      - Instalación Linux: instalacion/linux.md
+      - Instalación Windows: instalacion/windows.md
+      - Configuración: instalacion/configuracion.md
+      - Alojamiento del portal documental: instalacion/portal-institucional.md
+  - Manual del operador: usuario/manual-operador.md
+  - Manual técnico: tecnico/manual-tecnico.md
+  - Integraciones: integraciones/index.md
+  - Seguridad: seguridad/index.md
+  - Pruebas: pruebas/index.md
+  - Operación y Mantenimiento:
+      - Respaldo y restauración: mantenimiento/respaldo-restauracion.md
+      - Diagnóstico: mantenimiento/diagnostico.md
+  - Plan de estabilización: transferencia/plan-estabilizacion.md
+  - Descargas Word y Excel: descargas/index.md
+  - Versiones y Alcance:
+      - Limitaciones conocidas: versiones/limitaciones.md
+      - Historial de versiones: versiones/historial.md

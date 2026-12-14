@@ -1,0 +1,16 @@
+sequenceDiagram
+  participant Op as Operador
+  participant API as expediente-routes
+  participant Gen as InstitutionalDocumentGenerator
+  participant Tpl as Plantillas .docx/.xlsx
+  participant DB as SQLite + Storage
+  Op->>API: POST /documentos-generados/borrador
+  API->>Gen: evaluarYPrepararDatosDocumentales()
+  alt Faltantes o Contradiccion
+    Gen-->>API: HTTP 422 faltantes[]
+  else Valido
+    Gen->>Tpl: Renderizar Word + Excel
+    Gen->>DB: Guardar vN + SHA-256 (BORRADOR)
+  end
+  Op->>API: POST /documentos-generados/:docId/aprobar
+  Gen->>DB: Validar SHA-256 -> APROBADO (inmutable) + Excel maestro

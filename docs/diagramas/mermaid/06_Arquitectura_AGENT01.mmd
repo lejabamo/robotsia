@@ -1,0 +1,8 @@
+flowchart LR
+  PDF["PDFs Originales\n(SHA-256)"] --> San["DocumentTextSanitizer\nAnti Prompt-Injection"]
+  San --> Cls["RuleBasedDocumentClassifier\nMultipagina y Compuestos"]
+  Cls --> Res["CuentaPeriodoResolver\nContrato, Cuenta, Periodo"]
+  Res --> Ext["ContractMetadataExtractor\n(SafeLlmAdapter OFF por defecto)"]
+  Ext --> Cons["Consolidacion Jerarquica\nClausulado > Otrosi > Acta > Informes"]
+  Cons --> Slot["Evaluacion de Slots\nCardinalidad, Conflictos, Identidad"]
+  Slot --> Repo["SqliteExpedienteRepository\nTransaccion Atomica + Snapshot"]

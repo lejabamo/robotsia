@@ -1,0 +1,15 @@
+flowchart LR
+  LAN["Red Institucional / VPN SED Cauca"] -->|HTTPS 443 TLS 1.2+| Proxy["Proxy Inverso\nNginx / Caddy\n(Objetivo Institucional)"]
+  Proxy -->|HTTP 127.0.0.1:3104\nWebSockets /socket.io| App["Contenedor preprod-app"]
+  subgraph HOST["Servidor Ubuntu Server 22.04/24.04 LTS"]
+    Proxy
+    App
+    Redis["Contenedor preprod-redis\n(solo red interna)"]
+    Workers["Contenedor preprod-workers"]
+    Vols[("Volumenes Docker + Respaldos")]
+    App --> Redis
+    Workers --> Redis
+    App --> Vols
+    Workers --> Vols
+  end
+  Workers -.->|Egreso controlado TLS| EXT["SECOP II / SIA Observa / Correo"]

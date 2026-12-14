@@ -1,0 +1,10 @@
+flowchart LR
+  Ori["Origen Documental\nManual PDF o SECOP II"] --> Iso["Carpeta Aislada\nsol_<id>_<contrato>_c<cuenta>"]
+  Iso --> Val["pdf-validator.js\n%PDF- + Ghostscript _derived (<=4MB)"]
+  Val --> Ocr["OCR Local Selectivo\n_ocr/<hash>_ocr.json"]
+  Ocr --> Brain["Cerebro Documental V2\nClasificacion, Cuenta, Consolidacion"]
+  Brain -->|Conflictos / Faltantes| Hum["Revision Humana\nComparacion PDF + Decision Auditada"]
+  Hum -->|Reanalisis| Brain
+  Brain -->|COMPLETO 100%| Auth["Autorizacion Explicita SIA"]
+  Auth --> SIA["Carga SIA Observa\n(Gate 10 controles)"]
+  SIA --> Cert["Certificados Word/Excel\n+ Borrador Respuesta"]

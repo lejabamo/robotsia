@@ -1,0 +1,18 @@
+flowchart LR
+  subgraph Z0["Zona No Confiable"]
+    Docs["PDFs y Correos Externos\n(Posible Prompt Injection / Path Traversal)"]
+  end
+  subgraph Z1["Frontera Perimetral"]
+    Proxy["Proxy HTTPS + Red Institucional/VPN"]
+    Auth["JWT + RBAC Backend + Rate Limit + Helmet"]
+  end
+  subgraph Z2["Zona Procesamiento Controlado"]
+    San["DocumentTextSanitizer + Validacion %PDF- + SHA-256"]
+    Gate["Gate Fail-Closed V2 + integration-controls.js"]
+  end
+  subgraph Z3["Zona Datos y Secretos"]
+    Env[".env.preprod (chmod 600, fuera de Git)"]
+    DB["SQLite + Redis interno (sin red externa)"]
+  end
+  Docs -->|Frontera 1| Proxy --> Auth -->|Frontera 2| San --> Gate -->|Frontera 3| DB
+  Env -.-> Gate

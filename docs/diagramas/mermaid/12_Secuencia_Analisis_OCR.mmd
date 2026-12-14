@@ -1,0 +1,14 @@
+sequenceDiagram
+  participant API as API/Dashboard
+  participant W as pdf-worker
+  participant V as pdf-validator
+  participant OCR as LocalPdfOcrAdapter
+  participant UC as AnalizarExpedienteUseCase
+  participant DB as SQLite V2
+  API->>W: encola pdf-validation
+  W->>V: validar %PDF- y derivados <=4MB
+  W->>OCR: procesarPdf (selectivo + cache SHA-256)
+  OCR->>DB: ocr_artefactos + _ocr/*.json
+  W->>UC: ejecutar(documentosEntrada)
+  UC->>DB: guardarAnalisisAtomico()
+  W-->>API: pdfs_validados o requiere_correccion_documentos

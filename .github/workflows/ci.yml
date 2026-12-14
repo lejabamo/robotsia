@@ -1,0 +1,137 @@
+name: RobotSIA CI
+
+on:
+  push:
+    branches:
+      - deploy
+  pull_request:
+    branches:
+      - deploy
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  quality-and-tests:
+    name: Calidad, Sintaxis, Pruebas y Auditoría NPM
+    runs-on: ubuntu-latest
+    env:
+      NODE_ENV: test
+      BLOCK_EXTERNAL_INTEGRATIONS: "true"
+      ENABLE_EMAIL_IMAP: "false"
+      ENABLE_EMAIL_SMTP: "false"
+      ENABLE_SECOP_INTEGRATION: "false"
+      ENABLE_SIA_INTEGRATION: "false"
+      ENABLE_SIA_UPLOAD: "false"
+      SIA_DRY_RUN: "true"
+      LLM_ENABLED: "false"
+    steps:
+      - name: Checkout del repositorio
+        uses: actions/checkout@v4
+
+      - name: Configurar Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+
+      - name: Instalación reproducible de dependencias
+        run: npm ci
+
+      - name: Verificación de sintaxis JavaScript
+        run: |
+          find src scripts -type f \( -name "*.js" -o -name "*.mjs" \) ! -path "*/vendor/*" -print0 | xargs -0 -n1 node --check
+
+      - name: Ejecutar pruebas automatizadas (sin integraciones externas)
+        run: npm test
+
+      - name: Auditoría de dependencias de producción (reporte)
+        continue-on-error: true
+        run: npm audit --omit=dev --audit-level=high
+
+  secret-scan:
+    name: Detección de Secretos y Archivos Prohibidos
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout del repositorio
+        uses: actions/checkout@v4
+
+      - name: Verificar ausencia de archivos prohibidos versionados
+        run: |
+          set -e
+          FORBIDDEN=$(git ls-files | grep -E '(^\.env($|\.(?!example|preprod\.example))|\.(pem|key|p12|db|sqlite|sqlite3|zip)$|^credentials/|node_modules/)' || true)
+          if [ -n "$FORBIDDEN" ]; then
+            echo "ERROR: Se detectaron archivos prohibidos versionados:"
+            echo "$FORBIDDEN"
+            exit 1
+          fi
+          echo "OK: Cero archivos prohibidos versionados."
+
+      - name: Escaneo determinista de secretos y rutas locales de desarrollo
+        run: |
+          python3 - <<'PY'
+          import re, subprocess, sys
+          files = subprocess.check_output(["git", "ls-files"], text=True).splitlines()
+          patterns = {
+              "AWS_KEY": r"AKIA[0-9A-Z]{16}",
+              "GITHUB_PAT": r"gh[pousr]_[A-Za-z0-9_]{20,}",
+              "PRIVATE_KEY": r"-----BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY-----",
+              "DEV_PATH": r"C:[\\/]+Users[\\/]+jefes|/Users/jefes|OneDrive[\\/]+Desktop",
+          }
+          skip_ext = (".png", ".jpg", ".jpeg", ".docx", ".xlsx", ".pdf", ".ico", ".mjs", ".woff", ".woff2")
+          errors = []
+          for f in files:
+              if f.lower().endswith(skip_ext) or "vendor/" in f.lower() or f == "scripts/package-delivery.js":
+                  continue
+              try:
+                  txt = open(f, encoding="utf-8", errors="ignore").read()
+              except OSError:
+                  continue
+              for name, pat in patterns.items():
+                  if re.search(pat, txt, re.IGNORECASE):
+                      errors.append(f"{name} en {f}")
+          if errors:
+              print("ERRORES DE SEGURIDAD DETECTADOS:")
+              for e in errors:
+                  print(" -", e)
+              sys.exit(1)
+          print("OK: Escaneo de secretos y rutas locales limpio.")
+          PY
+
+  docker-validate:
+    name: Validación Docker Compose e Imágenes
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout del repositorio
+        uses: actions/checkout@v4
+
+      - name: Validar sintaxis de docker-compose.preprod.yml
+        run: docker compose -f docker-compose.preprod.yml --env-file .env.preprod.example config --quiet
+
+      - name: Construir imagen sia-app (sin push ni despliegue)
+        run: docker build -f Dockerfile -t robotsia-ci-app:check .
+
+      - name: Construir imagen sia-workers (sin push ni despliegue)
+        run: docker build -f Dockerfile.workers -t robotsia-ci-workers:check .
+
+  docs-build:
+    name: Validación del Portal Documental (MkDocs Strict)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout del repositorio
+        uses: actions/checkout@v4
+
+      - name: Configurar Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Instalar dependencias fijadas de documentación
+        run: pip install -r requirements-docs.txt
+
+      - name: Construir portal con validación estricta
+        run: mkdocs build --strict

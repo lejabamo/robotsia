@@ -1,15 +1,21 @@
-# Script para simular la llegada de un correo y crear una solicitud de prueba en el Dashboard
+﻿# Script para simular la llegada de un correo y crear una solicitud de prueba en el Dashboard
 Write-Host "=========================================="
 Write-Host " Simulador de Solicitudes SIA Observa "
 Write-Host "=========================================="
 
 $baseUrl = "http://localhost/api"
 
-# 1. Hacer Login como Admin para obtener el Token
-Write-Host "Iniciando sesión como admin@sia.local..."
+# 1. Hacer Login usando variables de entorno (sin credenciales quemadas)
+$adminEmail = $env:ROBOTSIA_ADMIN_EMAIL
+$adminPassword = $env:ROBOTSIA_ADMIN_PASSWORD
+if (-not $adminEmail -or -not $adminPassword) {
+    Write-Host "ERROR: Defina ROBOTSIA_ADMIN_EMAIL y ROBOTSIA_ADMIN_PASSWORD antes de ejecutar este simulador."
+    exit 1
+}
+Write-Host "Iniciando sesión como $adminEmail..."
 $loginBody = @{
-    email = "admin@sia.local"
-    password = "admin123"
+    email = $adminEmail
+    password = $adminPassword
 } | ConvertTo-Json
 
 try {

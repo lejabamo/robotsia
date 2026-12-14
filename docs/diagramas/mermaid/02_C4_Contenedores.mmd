@@ -1,0 +1,9 @@
+flowchart TB
+  Browser["Navegador Funcionario"] -->|HTTPS via Proxy Inverso| App["preprod-app\nNode.js 20 · Express · Socket.IO · SPA Offline"]
+  App -->|SQLite WAL| DB[("Volumen preprod_app_storage\nSQLite + /storage/certificados")]
+  App -->|BullMQ Jobs| Redis[("preprod-redis\nRedis 7 Alpine AOF + Auth")]
+  App <-->|PDFs aislados| DL[("Volumen preprod_worker_downloads\n/app/downloads")]
+  Workers["preprod-workers\nNode.js 20 · 8 Workers BullMQ\nPlaywright · Ghostscript · Tesseract spa · Poppler"] -->|Consume colas| Redis
+  Workers -->|Persiste V2 + OCR + Certs| DB
+  Workers <-->|Lee PDFs / escribe _derived y _ocr| DL
+  Workers -->|Evidencias PNG/JSON| Shots[("Volumen preprod_worker_screenshots")]

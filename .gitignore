@@ -49,11 +49,15 @@ extract.ps1
 # Cobertura, distribución y pruebas
 coverage/
 dist/
+site/
+.venv*/
 baseline-test-results.json
 TestSIA/
 fixtures/
 patch*.js
 scratch_*.js
+RobotSIA_RC3_presentacion.pptx
+RobotSIA_Presentacion_Transferencia.pptx
 
 # IDE y OS
 .vscode/

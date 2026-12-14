@@ -1,0 +1,11 @@
+flowchart LR
+  P1["1. Recepcion\nCorreo o Manual"] --> P2["2. Aprobacion Inicial\nOperador SIA"]
+  P2 --> P3["3. Acopio Documental\nSECOP II o Adjunto PDF"]
+  P3 --> P4["4. Validacion + OCR\nGhostscript + Tesseract spa"]
+  P4 --> P5["5. Analisis V2\nClasificacion y Consolidacion"]
+  P5 --> P6["6. Resolucion Humana\nFaltantes y Conflictos"]
+  P6 --> P7["7. Autorizacion SIA\nConfirmacion Operador"]
+  P7 --> P8["8. Carga SIA Observa\nPre/Post Verificacion"]
+  P8 --> P9["9. Verificacion Carga\nSupervision Humana"]
+  P9 --> P10["10. Certificados\nWord + Excel Aprobados"]
+  P10 --> P11["11. Respuesta y Cierre\nBorrador Aprobado + Auditoria"]

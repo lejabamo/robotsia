@@ -1,0 +1,19 @@
+stateDiagram-v2
+  [*] --> pendiente_aprobacion
+  pendiente_aprobacion --> aprobado: Aprobacion SECOP
+  pendiente_aprobacion --> validando_pdfs: Carga manual PDF
+  pendiente_aprobacion --> rechazado
+  aprobado --> descargando_secop
+  descargando_secop --> descarga_completada
+  descargando_secop --> integracion_deshabilitada: SECOP OFF (20%)
+  descarga_completada --> validando_pdfs
+  validando_pdfs --> pdfs_validados: V2 Completo
+  validando_pdfs --> requiere_correccion_documentos: Conflictos/Faltantes/OCR
+  validando_pdfs --> requiere_reescaneo: PDF >4MB sin derivado
+  requiere_correccion_documentos --> validando_pdfs: Reanalisis
+  pdfs_validados --> cargando_sia: Autorizado SIA
+  cargando_sia --> carga_completada: Carga verificada
+  cargando_sia --> integracion_deshabilitada: SIA OFF/DRY_RUN (55%)
+  cargando_sia --> requiere_correccion_documentos: Gate/Ambiguo
+  carga_completada --> carga_verificada: Supervision
+  carga_verificada --> extrayendo_datos --> datos_extraidos --> generando_certificado --> certificado_generado --> certificado_aprobado --> enviado_firma --> firmado --> finalizado

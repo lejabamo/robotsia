@@ -1,0 +1,12 @@
+flowchart TB
+  subgraph ACT["Procedimiento ACTUAL en RC3 (backup.ps1/sh — Hallazgo B-2)"]
+    A1["VACUUM INTO SQLite"] --> A2["Copia auditoria_preprod.db + SHA256SUMS"]
+    A2 --> A3["Copia /app/downloads (PDFs + _ocr)"]
+    A3 -.->|OMITE en RC3| A4["/storage/certificados/ y Excel maestro (404 al restaurar)"]
+  end
+  subgraph OBJ["Procedimiento OBJETIVO tras correccion B-2"]
+    O1["1. Verificar 0 jobs activos / stop"] --> O2["2. VACUUM INTO SQLite + SHA-256"]
+    O2 --> O3["3. Copiar /app/downloads + /storage/certificados + Excel + .env cifrado"]
+    O3 --> O4["4. Restaurar: stop -> rm -f *.db-wal *.db-shm -> copiar DB + archivos -> start"]
+    O4 --> O5["5. Verificar /api/health + integrity_check + descarga PDF y .docx"]
+  end

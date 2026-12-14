@@ -1,0 +1,9 @@
+flowchart LR
+  V2["Expediente V2 Persistido\ndatosContratoConsolidados"] --> Val["evaluarYPrepararDatosDocumentales\nValidacion Fail-Closed"]
+  Val -->|Faltantes o Contradicciones| Blk["BLOQUEO HTTP 422\n0 campos inventados"]
+  Val -->|Datos completos| Map["buildTemplateVariables\nPersona Natural vs Juridica"]
+  Map --> Docx["Docxtemplater + PizZip\nplantilla_persona_natural/juridica.docx"]
+  Map --> Xlsx["XLSX (SheetJS)\nRegistro_SIA + Trazabilidad_V2"]
+  Docx --> Store["/storage/certificados/sol_<id>/\n+ Tabla documentos_generados"]
+  Xlsx --> Store
+  Store --> Appr["Aprobacion Inmutable\n(vN -> APROBADO + Excel maestro)"]

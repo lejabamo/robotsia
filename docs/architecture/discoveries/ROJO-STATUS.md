@@ -19,7 +19,7 @@
 
 ## Deferred / Rabbit Holes
 - **Reescritura del clasificador:** No se refactorizará el código de ingesta V1.
-- **Procesamiento de múltiples contratistas:** V1 lee solo de `leonardo.bastidas`, no se extenderá.
+- **Procesamiento de múltiples contratistas:** V1 leía inicialmente solo de un remitente de desarrollo anonimizado (corregido en RC2/RC3 mediante correo agnóstico).
 - **Tratamiento de adjuntos de correo:** V1 impone `adjuntos: []`, no se resolverá en esta fase.
 - **Agentes / Extracción LLM Avanzada:** Se mantendrá en pausa hasta cerrar el Vertical Slice estructural.
 - **UX del Dashboard:** Se difiere hasta demostrar funcionalidad pura del backend/automatización.

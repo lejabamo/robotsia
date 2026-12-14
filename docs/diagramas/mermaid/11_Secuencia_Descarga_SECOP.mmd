@@ -1,0 +1,18 @@
+sequenceDiagram
+  participant Op as Operador
+  participant W as secop-worker
+  participant C as integration-controls
+  participant PW as secop-download.js
+  participant S as SECOP II
+  participant DB as Storage/SQLite
+  Op->>W: Aprobar inicio (secop-download)
+  W->>C: evaluateSecopAccess()
+  alt Deshabilitado
+    W->>DB: integracion_deshabilitada (fase descarga, 20%)
+  else Habilitado
+    W->>PW: descargarDocumentosSecop(contrato, dirAislado)
+    PW->>S: Login + SECOP_ENTITY_NAME (solo lectura)
+    S-->>PW: PDFs contrato (o alerta MFA/CAPTCHA)
+    PW->>DB: Guarda PDFs aislados
+    W->>DB: descarga_completada -> encola pdf-validation
+  end

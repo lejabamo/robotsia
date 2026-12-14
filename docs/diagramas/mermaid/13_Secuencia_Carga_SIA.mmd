@@ -1,0 +1,21 @@
+sequenceDiagram
+  participant Op as Operador
+  participant W as sia-worker
+  participant G as Gate V2
+  participant C as integration-controls
+  participant PW as sia-upload.js
+  participant DB as SQLite
+  Op->>W: Autorizacion + confirmacion carga SIA
+  W->>G: evaluarGateCargaSia (10 controles + duplicados/ambiguos)
+  W->>C: evaluateSiaAccess(requireRealUpload=true)
+  alt Bloqueado o DRY_RUN
+    W->>DB: integracion_deshabilitada (carga_sia, 55%)
+  else Carga real autorizada
+    W->>DB: registrarOperacionCarga(EN_CURSO)
+    W->>PW: verificarDestino -> cargar -> verificarPosterior
+    alt Error tras escritura
+      W->>DB: AMBIGUA_REQUIERE_VERIFICACION (sin reintento)
+    else Exito
+      W->>DB: COMPLETADA + carga_completada
+    end
+  end

@@ -1,0 +1,18 @@
+sequenceDiagram
+  participant Op as Operador
+  participant API as expediente-routes
+  participant DB as SQLite
+  participant Mail as email-service
+  participant SMTP as Servidor SMTP
+  Op->>API: POST /respuestas/borrador
+  API->>DB: INSERT BORRADOR + adjuntos aprobados
+  Op->>API: POST /respuestas/:id/aprobar
+  API->>DB: UPDATE APROBADO
+  Op->>API: POST /respuestas/:id/enviar
+  API->>Mail: enviarCorreo() [Fail-Closed + Allowlist]
+  alt Bloqueado
+    Mail-->>API: HTTP 403 SMTP_BLOCKED
+  else Permitido
+    Mail->>SMTP: Envio TLS / OAuth2
+    API->>DB: UPDATE ENVIADO + messageId
+  end
