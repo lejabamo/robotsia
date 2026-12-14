@@ -1,12 +1,9 @@
 # RobotSIA 2.1 RC1 — Documento de Continuidad Operacional (`ROBOT_SIA_RESUME.md`)
 
 > **Última actualización:** 14 de diciembre de 2026  
-> **Veredicto RC1:** **APROBADO en el alcance funcional e interfaz probado** (`bafafe7`), con restauración **SAF-03-R2 PASS** (`robotsia-restore-rc1-r2-20261211`, `http://localhost:3103`) y entorno **PREPROD-01** operacional (`feature/robotsia-2.1-preprod`, `http://localhost:3104`).  
-> **Verificaciones NO repetidas en evaluación independiente SAF-02-R2:** error PDF `404` y funcionamiento sin conectividad de red (verificadas únicamente en pruebas del desarrollador).  
-> **Estado de ejecución:**  
-> - Entorno aislado original `robotsia-release-isolated`: activo y saludable en `http://localhost:3100` (intacto).  
-> - Entorno restaurado `robotsia-restore-rc1-r2-20261211` (SAF-03-R2): activo y verificado en `http://localhost:3103`.  
-> - Entorno preproducción `robotsia-preprod` (PREPROD-01): activo y saludable en `http://localhost:3104` con **todas las integraciones deshabilitadas por defecto** (`BLOCK_EXTERNAL_INTEGRATIONS=true`, `SIA_DRY_RUN=true`) y sin credenciales demo. Sin merge ni push.
+> **Entrega vigente:** **`RobotSIA-2.1-RC2-PREPROD`** (`DELIVERY-01`, rama `release/v2.1-rc2-preprod`, tag local `delivery/v2.1-rc2-preprod`) — candidata instalable para pruebas de despliegue e integración por el equipo de ingenieros de la Secretaría de Educación del Cauca (**no certificada aún para producción**).  
+> **Veredicto RC1 previo:** Aprobado en alcance funcional e interfaz (`bafafe7`), restauración **SAF-03-R2 PASS** (`3103`) y perfil **PREPROD-01** (`053e5d2`, `3104`).  
+> **Estado de ejecución:** `3100` (aislado), `3103` (SAF-03-R2) y `3104` (PREPROD-01) activos y saludables. Sin merge ni push.
 
 ---
 
@@ -31,7 +28,8 @@
 | `feature/agent-01-document-brain` | `b5962d6` | Cierre técnico aprobado de AGENT-01 (intacto) |
 | `checkpoint/robotsia-2026-12-03` *(tag local)* | `9d18e6d` | Checkpoint previo post-RC1-BUG-001 (intacto) |
 | `feature/robotsia-2.1-functional` *(código RC1)* | **`bafafe7`** / `557ce9f` | RobotSIA 2.1 RC1 + RC1-BUG-001 + 4 correcciones SAF-02-R1 + continuidad (preservada) |
-| `feature/robotsia-2.1-preprod` *(preproducción)* | **HEAD actual** | PREPROD-01: controles granulares Fail-Closed, perfil `docker-compose.preprod.yml` (`3104`), indicador de preproducción y preparación SECOP II |
+| `feature/robotsia-2.1-preprod` *(preproducción)* | `053e5d2` | PREPROD-01: controles granulares Fail-Closed, perfil `docker-compose.preprod.yml` (`3104`) e indicador de integraciones |
+| `release/v2.1-rc2-preprod` *(entrega RC2)* | `1ab8588` + cierre documental | **DELIVERY-01 (`RobotSIA-2.1-RC2-PREPROD`)** — distribución instalable validada en instalación limpia; tag `delivery/v2.1-rc2-preprod` |
 
 *(El commit inmediatamente posterior a `bafafe7` en `feature/robotsia-2.1-functional` corresponde exclusivamente a esta actualización de `ROBOT_SIA_RESUME.md` y no modifica código fuente.)*
 
@@ -143,6 +141,15 @@ Generado con `0` jobs activos y `0` en espera en BullMQ, `REDIS SAVE = OK`, `PRA
   - Arranque: `docker compose -f docker-compose.preprod.yml -p robotsia-preprod up -d`
   - Parada segura: `docker compose -f docker-compose.preprod.yml -p robotsia-preprod stop`
 - **Próximo paso autorizado pendiente:** **PREPROD-02** (primera prueba real solo lectura contra SECOP II con credenciales y contrato piloto autorizados por el responsable en `.env.preprod`).
+
+### DELIVERY-01 — Distribución Instalable `RobotSIA-2.1-RC2-PREPROD` (14 de diciembre de 2026)
+- **Rama y tag:** `release/v2.1-rc2-preprod` · tag local `delivery/v2.1-rc2-preprod` (creado tras validar instalación limpia).
+- **Paquete instalable (fuera de Git):** `dist/RobotSIA-2.1-RC2-PREPROD.zip` (auditado automáticamente: 0 secretos, 0 `.env`, 0 bases `.db`, 0 PDFs reales, 0 rutas locales del desarrollador, 0 nombres personales).
+- **Pruebas automatizadas:** **26/26 suites · 189/189 pruebas Jest PASS**.
+- **Instalación limpia validada:** descomprimido en carpeta nueva, proyecto Docker efímero `robotsia-rc2-clean-test` (`http://localhost:3105`, BD vacía), `install.ps1` + `diagnostico.ps1` OK, credenciales demo rechazadas (`401`), login con admin aprovisionado OK, creación manual + 5 PDFs + Cerebro Documental V2 OK, parada/reinicio (`stop.ps1` → `start.ps1`) con persistencia verificada, y limpieza del proyecto efímero preservando `3100`, `3103` y `3104`.
+- **Correo institucional preparado:** parametrizado de forma agnóstica de proveedor para `infraestructura.sise@cauca.gov.co` (`IMAP_READ_ONLY=true`, deduplicación local en SQLite `correos_procesados`, `ALLOWED_EMAIL_RECIPIENTS` Fail-Closed; autenticación implementada: `password` sobre TLS; OAuth2/XOAUTH2 pendiente si el proveedor lo exige).
+- **Documentación entregada en `docs/delivery-rc2/` y raíz del ZIP:** `MANUAL_INSTALACION.md`, `GUIA_PRUEBAS_INTEGRACION.md` (`DEPLOY-01`, `SECOP-01`, `DOC-01`, `MAIL-01`, `MAIL-02`, `MAIL-03`, `SIA-01`), `PLANTILLA_REPORTE_INCIDENCIAS.md` y `VERSION.json`.
+- **Pendiente de ejecución por el equipo de despliegue:** las pruebas institucionales reales (`SECOP-01`, `DOC-01` con contrato real, `MAIL-01`/`02`/`03` y `SIA-01` en `DRY_RUN`) no se ejecutan desde el equipo del desarrollador.
 
 ---
 
