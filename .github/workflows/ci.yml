@@ -62,14 +62,25 @@ jobs:
 
       - name: Verificar ausencia de archivos prohibidos versionados
         run: |
-          set -e
-          FORBIDDEN=$(git ls-files | grep -E '(^\.env($|\.(?!example|preprod\.example))|\.(pem|key|p12|db|sqlite|sqlite3|zip)$|^credentials/|node_modules/)' || true)
-          if [ -n "$FORBIDDEN" ]; then
-            echo "ERROR: Se detectaron archivos prohibidos versionados:"
-            echo "$FORBIDDEN"
-            exit 1
-          fi
-          echo "OK: Cero archivos prohibidos versionados."
+          python3 - <<'PY'
+          import re, subprocess, sys
+          files = subprocess.check_output(["git", "ls-files"], text=True).splitlines()
+          bad = []
+          for f in files:
+              low = f.lower()
+              if (
+                  (low == ".env" or (low.startswith(".env.") and low not in (".env.example", ".env.preprod.example")))
+                  or low.endswith((".pem", ".key", ".p12", ".db", ".sqlite", ".sqlite3", ".zip"))
+                  or low.startswith(("credentials/", "node_modules/"))
+              ):
+                  bad.append(f)
+          if bad:
+              print("ERROR: Se detectaron archivos prohibidos versionados:")
+              for b in bad:
+                  print(" -", b)
+              sys.exit(1)
+          print(f"OK: Cero archivos prohibidos versionados ({len(files)} archivos verificados).")
+          PY
 
       - name: Escaneo determinista de secretos y rutas locales de desarrollo
         run: |
@@ -110,7 +121,10 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Validar sintaxis de docker-compose.preprod.yml
-        run: docker compose -f docker-compose.preprod.yml --env-file .env.preprod.example config --quiet
+        run: |
+          cp .env.preprod.example .env.preprod
+          docker compose -f docker-compose.preprod.yml --env-file .env.preprod config --quiet
+          rm -f .env.preprod
 
       - name: Construir imagen sia-app (sin push ni despliegue)
         run: docker build -f Dockerfile -t robotsia-ci-app:check .
