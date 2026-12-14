@@ -78,6 +78,7 @@ async function procesarValidacionPdf(job, deps = {}) {
   const expedienteRepository = deps.expedienteRepository
     || createSharedRepositoryFromDatabaseModule(database);
 
+  const dbInstance = deps.db || (typeof database.getDb === 'function' ? database.getDb() : null);
   const brainResult = await analizarExpedienteDesdeDirectorio({
     solicitudId,
     codigoContrato: contrato,
@@ -85,10 +86,25 @@ async function procesarValidacionPdf(job, deps = {}) {
     downloadDir: safeDownloadDir,
     allowedRootDir: downloadsRoot,
     derivados: resultadoPdf.detalleArchivos || [],
+    db: dbInstance,
     expedienteRepository,
     pdfParseFn: deps.pdfParseFn || null,
+    ocrAdapter: deps.ocrAdapter || null,
+    enableOcr: deps.enableOcr,
     expectedVersion: job.data.expectedVersion ?? null
   });
+
+  if (Array.isArray(brainResult.ocrResumen) && brainResult.ocrResumen.length > 0) {
+    auditoriaRepo.registrar(
+      solicitudId,
+      'VALIDACION',
+      'OCR_LOCAL_PROCESADO',
+      `AGENT-03 OCR local aplicado a ${brainResult.ocrResumen.length} PDF(s) sin capa de texto (${brainResult.ocrResumen.filter(r => r.fromCache).length} desde caché)`,
+      'info',
+      null,
+      { ocrResumen: brainResult.ocrResumen.map(r => ({ hash: r.hashFisico.slice(0, 12), calidad: r.calidadOcr, confianza: r.confianzaPromedio, paginas: r.paginasProcesadas, fromCache: r.fromCache })) }
+    );
+  }
 
   const evalEstado = brainResult.analysisResult.evaluacionEstado;
   const operationalContract = {

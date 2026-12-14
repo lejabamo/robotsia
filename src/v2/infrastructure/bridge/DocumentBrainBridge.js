@@ -6,6 +6,7 @@ const { extractPagesFromPdfBuffer } = require('../classification/RuleBasedDocume
 const { createAnalizarExpedienteUseCase } = require('../factories/createAnalizarExpedienteUseCase');
 const { SqliteExpedienteRepository } = require('../persistence/SqliteExpedienteRepository');
 const { normalizeContractCode } = require('../classification/CuentaPeriodoResolver');
+const { LocalPdfOcrAdapter } = require('../ocr/LocalPdfOcrAdapter');
 const TipoDocumentalCatalog = require('../../core/expediente/domain/valueObjects/TipoDocumentalCatalog');
 
 const { CODIGOS } = TipoDocumentalCatalog;
@@ -170,6 +171,8 @@ async function analizarExpedienteDesdeDirectorio({
     dbPath = null,
     expedienteRepository = null,
     pdfParseFn = null,
+    ocrAdapter = null,
+    enableOcr = undefined,
     expectedVersion = null
 }) {
     const safeDir = validatePathWithinRoot(downloadDir, allowedRootDir);
@@ -183,7 +186,19 @@ async function analizarExpedienteDesdeDirectorio({
         .map(e => e.name)
         .sort((a, b) => a.localeCompare(b));
 
+    const shouldRunOcr = enableOcr !== undefined
+        ? Boolean(enableOcr)
+        : (ocrAdapter !== null || (process.env.DISABLE_LOCAL_OCR !== 'true' && process.env.NODE_ENV !== 'test'));
+
+    const effectiveOcrAdapter = shouldRunOcr
+        ? (ocrAdapter || new LocalPdfOcrAdapter({
+            db: db || expedienteRepository?.db || null,
+            enabled: true
+        }))
+        : null;
+
     const documentosEntrada = [];
+    const ocrResumen = [];
     for (const fileName of entries) {
         const fullPath = validatePathWithinRoot(path.join(safeDir, fileName), safeDir);
         const buf = fs.readFileSync(fullPath);
@@ -191,6 +206,7 @@ async function analizarExpedienteDesdeDirectorio({
 
         let pages = [];
         let extractionError = null;
+        let ocrMetadata = null;
         try {
             const extracted = await extractPagesFromPdfBuffer(buf, pdfParseFn);
             pages = extracted.pages;
@@ -199,12 +215,47 @@ async function analizarExpedienteDesdeDirectorio({
             pages = [];
         }
 
+        // AGENT-03: OCR local selectivo en páginas sin texto suficiente (sin tocar el PDF original)
+        if (effectiveOcrAdapter && !extractionError) {
+            const ocrRes = await effectiveOcrAdapter.procesarPdf({
+                pdfPath: fullPath,
+                hashFisico,
+                nativePages: pages,
+                tamanoBytes: buf.length,
+                outputDir: path.join(safeDir, '_ocr'),
+                solicitudId
+            });
+            if (ocrRes.aplicado) {
+                pages = ocrRes.pages;
+                ocrMetadata = {
+                    aplicado: true,
+                    fromCache: Boolean(ocrRes.fromCache),
+                    motor: ocrRes.motor,
+                    idioma: ocrRes.idioma,
+                    calidadOcr: ocrRes.calidadOcr,
+                    confianzaPromedio: ocrRes.confianzaPromedio,
+                    paginasProcesadas: ocrRes.paginasProcesadas,
+                    paginasTruncadas: Boolean(ocrRes.paginasTruncadas),
+                    requiereRevisionHumana: Boolean(ocrRes.requiereRevisionHumana),
+                    rutaDerivado: ocrRes.rutaDerivado,
+                    hashDerivado: ocrRes.hashDerivado,
+                    duracionMs: ocrRes.duracionMs || 0
+                };
+                ocrResumen.push({
+                    archivo: fileName,
+                    hashFisico,
+                    ...ocrMetadata
+                });
+            }
+        }
+
         documentosEntrada.push({
             hashFisico,
             storageLocator: fullPath,
             tamanoBytes: buf.length,
             pages,
-            extractionError
+            extractionError,
+            ocrMetadata
         });
     }
 
@@ -237,6 +288,7 @@ async function analizarExpedienteDesdeDirectorio({
         versionConcurrencia: analysisResult.persistencia.versionConcurrencia,
         snapshotHash: analysisResult.persistencia.snapshotHash,
         idempotentNoOp: analysisResult.persistencia.idempotentNoOp,
+        ocrResumen,
         analysisResult,
         repository
     });

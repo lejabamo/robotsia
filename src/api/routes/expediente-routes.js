@@ -307,6 +307,7 @@ function createExpedienteRouter({
           esDuplicadoFisico: a.esDuplicadoFisico,
           securityFlags: a.securityFlags || [],
           warnings: a.warnings || [],
+          ocrMetadata: a.ocrMetadata || null,
           derivado: drv ? {
             hashDerivado: drv.hashDerivado,
             metodoTransformacion: drv.metodoTransformacion,

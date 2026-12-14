@@ -408,13 +408,14 @@ class AnalizarExpedienteDocumentalUseCase {
                 extractionError: item.extractionError || null
             });
 
+            const ocrMeta = item.ocrMetadata || null;
             const physicalRecord = Object.freeze({
                 hashFisico: item.hashFisico,
                 storageLocator,
                 tamanoBytes: item.tamanoBytes || 0,
                 paginas: classification.paginas,
                 excedeLimiteTamano: classification.excedeLimiteTamano,
-                processingType: classification.processingType,
+                processingType: ocrMeta?.aplicado ? 'OCR_LOCAL' : classification.processingType,
                 extractionStatus: classification.extractionStatus,
                 tipoPrimario: classification.tipoDocumental,
                 esDocumentoCompuesto: classification.esDocumentoCompuesto,
@@ -422,7 +423,10 @@ class AnalizarExpedienteDocumentalUseCase {
                 scoreHeuristico: classification.scoreHeuristico,
                 esDuplicadoFisico: false,
                 securityFlags: classification.securityFlags,
-                warnings: classification.warnings
+                warnings: ocrMeta?.aplicado
+                    ? Object.freeze([...(classification.warnings || []), `OCR_LOCAL_APLICADO:${ocrMeta.calidadOcr}`])
+                    : classification.warnings,
+                ocrMetadata: ocrMeta ? Object.freeze({ ...ocrMeta }) : null
             });
 
             seenHashes.set(item.hashFisico, physicalRecord);
@@ -803,6 +807,34 @@ class AnalizarExpedienteDocumentalUseCase {
         const ocrPendientesList = anomaliasYConflictos.filter(a => a.categoria === 'NEEDS_OCR');
         const segmentosIndetList = anomaliasYConflictos.filter(a => a.categoria === 'SEGMENTO_INDETERMINADO');
 
+        // AGENT-03: Evaluar documentos procesados con OCR local.
+        // No declarar un expediente completo únicamente porque el OCR produjo texto:
+        // si la calidad OCR es ambigua/insuficiente o requiere revisión humana y no ha sido validada, bloquear.
+        const hashesOcrValidados = new Set(
+            decisionesHumanasPrevias
+                .filter(d => d.tipoDecision === 'VALIDACION_OCR_HUMANA' && d.hashSeleccionado)
+                .map(d => d.hashSeleccionado)
+        );
+        const ocrAplicadosList = archivosFisicos.filter(a => !a.esDuplicadoFisico && a.ocrMetadata?.aplicado);
+        const ocrRequiereRevisionList = [];
+        for (const arch of ocrAplicadosList) {
+            if (arch.ocrMetadata.requiereRevisionHumana && !hashesOcrValidados.has(arch.hashFisico)) {
+                ocrRequiereRevisionList.push(arch);
+                pushAnomalia({
+                    categoria: 'OCR_REVISION_HUMANA',
+                    tipoDocumental: arch.tipoPrimario,
+                    descripcion: `Documento procesado por OCR local requiere revisión humana (calidad=${arch.ocrMetadata.calidadOcr}, confianza=${arch.ocrMetadata.confianzaPromedio}%, hash=${arch.hashFisico.slice(0, 12)})`,
+                    bloqueante: true,
+                    metadata: {
+                        hashFisico: arch.hashFisico,
+                        calidadOcr: arch.ocrMetadata.calidadOcr,
+                        confianzaPromedio: arch.ocrMetadata.confianzaPromedio,
+                        paginasProcesadas: arch.ocrMetadata.paginasProcesadas
+                    }
+                });
+            }
+        }
+
         const motivosBloqueo = [];
         const VALID_SATISFIED_SLOTS = new Set(['PERTINENT_OK', 'COMPLEMENTARY_PAYMENTS_OK', 'HUMAN_RESOLVED_OK']);
         for (const tipoObl of inventario.obligatorios) {
@@ -819,6 +851,9 @@ class AnalizarExpedienteDocumentalUseCase {
         }
         for (const sec of alertasSeguridadList) {
             motivosBloqueo.push(`SECURITY_ALERT:${sec.tipoDocumental || 'GLOBAL'}`);
+        }
+        for (const ocrArch of ocrRequiereRevisionList) {
+            motivosBloqueo.push(`OCR_REQUIRES_HUMAN_REVIEW:${ocrArch.hashFisico.slice(0, 12)}:${ocrArch.ocrMetadata.calidadOcr}`);
         }
         // Si hay OCR pendientes y falta al menos un documento obligatorio, registrar explícitamente
         if (ocrPendientesList.length > 0 && coberturaRequisitos.obligatoriosFaltantesPorTipo.length > 0) {
@@ -838,10 +873,12 @@ class AnalizarExpedienteDocumentalUseCase {
             }),
             pertinenciaCuenta: pertinenciaCuentaResumen,
             integridadEvidencias: Object.freeze({
-                ok: alertasSeguridadList.length === 0 && contradiccionesList.length === 0 && segmentosIndetList.length === 0,
+                ok: alertasSeguridadList.length === 0 && contradiccionesList.length === 0 && segmentosIndetList.length === 0 && ocrRequiereRevisionList.length === 0,
                 alertasSeguridad: alertasSeguridadList.length,
                 contradiccionesMateriales: contradiccionesList.length,
                 pendientesOcr: ocrPendientesList.length,
+                documentosConOcr: ocrAplicadosList.length,
+                ocrRequiereRevision: ocrRequiereRevisionList.length,
                 segmentosIndeterminados: segmentosIndetList.length
             }),
             conflictosPendientes: Object.freeze(conflictosPendientes),
