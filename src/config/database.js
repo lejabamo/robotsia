@@ -148,25 +148,23 @@ function initDatabase() {
     CREATE TABLE IF NOT EXISTS documentos_generados (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       solicitud_id INTEGER NOT NULL,
-      expediente_id TEXT NOT NULL,
-      expediente_version INTEGER NOT NULL,
-      version_documento INTEGER NOT NULL,
+      expediente_id TEXT,
+      version_documento INTEGER NOT NULL DEFAULT 1,
       tipo_documento TEXT NOT NULL CHECK(tipo_documento IN ('CERTIFICADO_WORD','REGISTRO_EXCEL')),
-      tipo_persona TEXT,
-      estado TEXT NOT NULL DEFAULT 'BORRADOR' CHECK(estado IN ('BORRADOR','APROBADO','SUPERADO')),
-      es_documento_prueba INTEGER NOT NULL DEFAULT 0,
-      plantilla_usada TEXT,
+      tipo_persona TEXT NOT NULL,
       nombre_archivo TEXT NOT NULL,
       ruta_archivo TEXT NOT NULL,
       hash_sha256 TEXT NOT NULL,
       tamano_bytes INTEGER NOT NULL DEFAULT 0,
+      plantilla_usada TEXT NOT NULL,
+      es_documento_prueba INTEGER NOT NULL DEFAULT 0,
+      estado TEXT NOT NULL DEFAULT 'BORRADOR' CHECK(estado IN ('BORRADOR','APROBADO','SUPERADO')),
       datos_utilizados_json TEXT NOT NULL,
-      faltantes_json TEXT,
       generado_por TEXT NOT NULL,
       aprobado_por TEXT,
       fecha_aprobacion DATETIME,
       justificacion_aprobacion TEXT,
-      created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      creado_en DATETIME DEFAULT CURRENT_TIMESTAMP,
       FOREIGN KEY (solicitud_id) REFERENCES solicitudes(id)
     );
 
@@ -174,7 +172,6 @@ function initDatabase() {
     CREATE TABLE IF NOT EXISTS borradores_respuesta (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       solicitud_id INTEGER NOT NULL,
-      version_borrador INTEGER NOT NULL DEFAULT 1,
       destinatario TEXT NOT NULL,
       asunto TEXT NOT NULL,
       cuerpo TEXT NOT NULL,
@@ -186,9 +183,8 @@ function initDatabase() {
       enviado_por TEXT,
       fecha_envio DATETIME,
       message_id TEXT,
-      ultimo_error TEXT,
-      created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-      updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      error_envio TEXT,
+      creado_en DATETIME DEFAULT CURRENT_TIMESTAMP,
       FOREIGN KEY (solicitud_id) REFERENCES solicitudes(id)
     );
 
@@ -196,19 +192,19 @@ function initDatabase() {
     CREATE TABLE IF NOT EXISTS ocr_artefactos (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       hash_fisico_original TEXT UNIQUE NOT NULL,
-      hash_derivado_ocr TEXT,
-      ruta_derivado_ocr TEXT,
+      solicitud_id INTEGER,
+      ruta_derivado TEXT NOT NULL,
+      hash_derivado TEXT NOT NULL,
       motor TEXT NOT NULL,
-      version_motor TEXT,
       idioma TEXT NOT NULL DEFAULT 'spa',
-      total_paginas INTEGER NOT NULL DEFAULT 0,
       paginas_procesadas_json TEXT NOT NULL DEFAULT '[]',
+      total_paginas INTEGER NOT NULL DEFAULT 0,
       confianza_promedio REAL,
-      calidad TEXT NOT NULL CHECK(calidad IN ('OK','INSUFFICIENT','AMBIGUOUS','FAILED','SKIPPED')),
-      texto_por_pagina_json TEXT NOT NULL DEFAULT '[]',
-      duracion_ms INTEGER,
-      advertencias_json TEXT NOT NULL DEFAULT '[]',
-      created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+      estado TEXT NOT NULL,
+      requiere_revision_humana INTEGER NOT NULL DEFAULT 0,
+      duracion_ms INTEGER DEFAULT 0,
+      resumen_json TEXT,
+      creado_en DATETIME DEFAULT CURRENT_TIMESTAMP
     );
 
     -- Índices
