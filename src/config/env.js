@@ -28,9 +28,8 @@ const config = {
 
   google: {
     workspaceDomain: process.env.GOOGLE_WORKSPACE_DOMAIN || 'cauca.gov.co',
-    gmailUser: process.env.GMAIL_USER || 'sia.educacion@cauca.gov.co',
+    gmailUser: process.env.SMTP_FROM || process.env.IMAP_USER || process.env.GMAIL_USER || '',
     serviceAccountKey: process.env.GOOGLE_SERVICE_ACCOUNT_KEY || './credentials/service-account.json',
-    // Alternativa: OAuth2 con Client ID/Secret
     clientId: process.env.GOOGLE_CLIENT_ID || '',
     clientSecret: process.env.GOOGLE_CLIENT_SECRET || '',
     refreshToken: process.env.GOOGLE_REFRESH_TOKEN || ''

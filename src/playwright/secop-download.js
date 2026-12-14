@@ -18,11 +18,23 @@ const fs = require('fs');
 require('dotenv').config();
 
 const { conReintentos, esperar } = require('../utils/helpers');
-const { evaluateSecopAccess } = require('../config/integration-controls');
+const { evaluateSecopAccess, isRestrictedEnvironment } = require('../config/integration-controls');
 const { workflowLogger } = require('../utils/logger');
 
 const log = workflowLogger('WF-02');
 const SCREENSHOTS_DIR = path.join(__dirname, '../../screenshots');
+
+async function detectarBloqueoAutenticacionSecop(page) {
+  const bodyText = (await page.evaluate(() => document.body?.innerText || '').catch(() => '')).toLowerCase();
+  const hasCaptcha = await page.locator('iframe[src*="recaptcha"], iframe[src*="turnstile"], iframe[src*="hcaptcha"], .g-recaptcha, #captcha').count().catch(() => 0);
+  if (hasCaptcha > 0 || /captcha|no soy un robot|verifique que es humano|c[oó]digo de verificaci[oó]n|autenticaci[oó]n en dos pasos|doble factor|mfa|otp/i.test(bodyText)) {
+    return { tipo: 'SECOP_MFA_OR_CAPTCHA_REQUIRED', detalle: 'SECOP II solicitó verificación MFA o CAPTCHA. No se intenta evadir el control.' };
+  }
+  if (/usuario o contrase[nñ]a incorrect|credenciales inv[aá]lidas|cuenta bloqueada|acceso denegado|invalid username or password/i.test(bodyText)) {
+    return { tipo: 'SECOP_AUTH_FAILED', detalle: 'Fallo de autenticación en SECOP II (usuario/contraseña rechazados o cuenta bloqueada).' };
+  }
+  return null;
+}
 
 /**
  * Descarga los documentos requeridos desde SECOP II.
@@ -42,14 +54,18 @@ async function descargarDocumentosSecop(codigoContrato, outputDir, options = {})
     throw new Error(`Integración externa SECOP II bloqueada (${code})`);
   }
 
-  const SECOP_URL = process.env.SECOP_URL || 'https://community.secop.gov.co/';
+  const SECOP_URL = process.env.SECOP_URL || 'https://community.secop.gov.co/STS/Users/Login/Index';
   const SECOP_USER = process.env.SECOP_USER || '';
   const SECOP_PASSWORD = process.env.SECOP_PASSWORD || '';
+  const SECOP_ENTITY_NAME = (process.env.SECOP_ENTITY_NAME || 'GOBERNACIÓN DEL CAUCA').trim();
+  const SECOP_PROFILE_LABEL = (process.env.SECOP_PROFILE_LABEL || '').trim();
   if (!SECOP_USER || !SECOP_PASSWORD) {
     throw new Error('SECOP_CREDENTIALS_MISSING: Configure SECOP_USER y SECOP_PASSWORD en el entorno antes de conectar a SECOP II');
   }
 
-  const { headless = true, timeout = 60000 } = options;
+  const defaultTimeout = parseInt(process.env.SECOP_TIMEOUT_MS || '60000', 10) || 60000;
+  const defaultHeadless = process.env.SECOP_HEADLESS !== 'false';
+  const { headless = defaultHeadless, timeout = defaultTimeout } = options;
 
   // Crear directorios si no existen
   fs.mkdirSync(outputDir, { recursive: true });
@@ -82,136 +98,159 @@ async function descargarDocumentosSecop(codigoContrato, outputDir, options = {})
 
   try {
     // ============================
-    // Paso 0: Verificar caché local
+    // Paso 0: Preparar directorio aislado (sin reutilización por los 4 nombres legados en preprod)
     // ============================
-    // outputDir ya viene por parámetro (ej. /app/downloads/1311-2026)
     fs.mkdirSync(outputDir, { recursive: true });
     fs.mkdirSync(SCREENSHOTS_DIR, { recursive: true });
 
-    const documentosRequeridos = [
-      { nombre: 'informe_supervisor', etiqueta: 'Informe del Supervisor', archivo: 'Supervisor.pdf' },
-      { nombre: 'informe_contratista', etiqueta: 'Informe del Contratista', archivo: 'Contratista.pdf' },
-      { nombre: 'comprobante_egreso', etiqueta: 'Comprobante de Egreso', archivo: 'Pago.pdf' },
-      { nombre: 'contrato', etiqueta: 'Contrato', archivo: 'Contrato.pdf' }
-    ];
-
-    const archivosFaltantes = documentosRequeridos.filter(doc => {
-      return !fs.existsSync(path.join(outputDir, `${codigoContrato}_${doc.archivo}`));
-    });
-
-    if (archivosFaltantes.length === 0) {
-      log.info(`Todos los documentos para el contrato ${codigoContrato} ya están descargados. Saltando navegación SECOP.`);
-      return {
-        exito: true,
-        documentosDescargados: documentosRequeridos.length,
-        totalDocumentos: documentosRequeridos.length,
-        rutaBase: outputDir,
-        screenshots: []
-      };
+    // En preproducción/producción está deshabilitada la reutilización automática por los 4 nombres legados.
+    if (!isRestrictedEnvironment() && process.env.SECOP_LEGACY_CACHE === 'true') {
+      const legacyFiles = ['Supervisor.pdf', 'Contratista.pdf', 'Pago.pdf', 'Contrato.pdf'];
+      const faltantes = legacyFiles.filter(f => !fs.existsSync(path.join(outputDir, `${codigoContrato}_${f}`)));
+      if (faltantes.length === 0) {
+        log.info(`Caché legado explícito habilitado: documentos presentes para ${codigoContrato}.`);
+        return {
+          exito: true,
+          descargasExitosas: legacyFiles.length,
+          totalDocumentos: legacyFiles.length,
+          rutaBase: outputDir,
+          screenshots: []
+        };
+      }
     }
 
     // ============================
-    // Paso 1: Login en SECOP II
+    // Paso 1: Login en SECOP II (solo lectura, entidad y perfil parametrizados)
     // ============================
     await conReintentos(async () => {
       log.info('Paso 1: Navegando a Login SECOP II...');
       const loginUrl = SECOP_URL.includes('Login/Index') ? SECOP_URL : 'https://community.secop.gov.co/STS/Users/Login/Index';
       await page.goto(loginUrl, { waitUntil: 'domcontentloaded', timeout: 30000 });
 
-      // Buscar e interactuar con el formulario de login (Selectores oficiales SECOP II)
-      await page.waitForSelector('#txtUserName', { state: 'attached', timeout: 15000 });
+      const preBlock = await detectarBloqueoAutenticacionSecop(page);
+      if (preBlock) {
+        throw new Error(`${preBlock.tipo}: ${preBlock.detalle}`);
+      }
 
-      // Ingresar credenciales forzando la interacción porque Vortal oculta el input original
+      // Buscar e interactuar con el formulario de login (Selectores oficiales SECOP II)
+      try {
+        await page.waitForSelector('#txtUserName', { state: 'attached', timeout: 15000 });
+      } catch (_selErr) {
+        throw new Error('SECOP_SELECTOR_NOT_FOUND: No se encontró el selector de usuario (#txtUserName) en la pantalla de login');
+      }
+
       const userInput = await page.$('#txtUserName');
       await userInput.fill(SECOP_USER, { force: true });
 
       const passInput = await page.$('#txtPassword');
+      if (!passInput) {
+        throw new Error('SECOP_SELECTOR_NOT_FOUND: No se encontró el selector de contraseña (#txtPassword)');
+      }
       await passInput.fill(SECOP_PASSWORD, { force: true });
 
       // Enviar formulario
       const loginBtn = await page.$('#btnIngresar');
       if (loginBtn) {
         await Promise.all([
-          page.waitForNavigation({ waitUntil: 'domcontentloaded', timeout: 30000 }).catch(() => log.warn("Timeout waiting for nav after login (might be SPA)")),
+          page.waitForNavigation({ waitUntil: 'domcontentloaded', timeout: 30000 }).catch(() => log.warn('Timeout waiting for nav after login (might be SPA)')),
           loginBtn.click()
         ]);
       } else {
         await passInput.press('Enter');
       }
 
-      // Verificar login y Manejar pantalla intermedia
-      try {
-        await page.waitForSelector('.home-dashboard, #UserNameSpan, :has-text("Seleccionar la Entidad Estatal"), #divEntitySelection, :has-text("Leonardo Javier")', { state: 'visible', timeout: 30000 });
-      } catch (err) {
-        log.warn("No se detectó confirmación visual de login, grabando HTML...");
-        require('fs').writeFileSync(require('path').join(outputDir, `debug_login_timeout_${Date.now()}.html`), await page.content());
-        throw err;
+      await page.waitForTimeout(1500);
+      const postBlock = await detectarBloqueoAutenticacionSecop(page);
+      if (postBlock) {
+        await page.screenshot({ path: path.join(SCREENSHOTS_DIR, `secop_auth_blocked_${Date.now()}.png`), fullPage: true }).catch(() => null);
+        throw new Error(`${postBlock.tipo}: ${postBlock.detalle}`);
+      }
+
+      // Verificar login o pantalla intermedia de selección de entidad/perfil (sin nombres personales quemados)
+      const postLoginSelectors = [
+        '.home-dashboard',
+        '#UserNameSpan',
+        ':has-text("Seleccionar la Entidad Estatal")',
+        '#divEntitySelection',
+        '#quickSearchGlobal'
+      ];
+      if (SECOP_PROFILE_LABEL) {
+        postLoginSelectors.push(`:has-text("${SECOP_PROFILE_LABEL.replace(/"/g, '')}")`);
       }
 
       try {
-        log.info("Intentando seleccionar GOBERNACIÓN DEL CAUCA (vía Leonardo Javier)...");
-        await page.waitForTimeout(2000);
-        const leonardoLink = await page.$('text="Leonardo Javier"');
-        if (leonardoLink) {
-          log.info("Se encontró 'Leonardo Javier', haciendo clic...");
-          await leonardoLink.click({ force: true });
-          await page.waitForTimeout(2000);
-          
-          const gobLink = await page.$('text=/gobernaci/i');
-          if (gobLink) {
-             log.info("Se encontró 'Gobernación', haciendo clic...");
-             await Promise.all([
+        await page.waitForSelector(postLoginSelectors.join(', '), { state: 'visible', timeout: 30000 });
+      } catch (err) {
+        const blockCheck = await detectarBloqueoAutenticacionSecop(page);
+        if (blockCheck) {
+          throw new Error(`${blockCheck.tipo}: ${blockCheck.detalle}`);
+        }
+        log.warn('No se detectó confirmación visual de login SECOP II, guardando diagnóstico...');
+        await page.screenshot({ path: path.join(SCREENSHOTS_DIR, `debug_login_timeout_${Date.now()}.png`), fullPage: true }).catch(() => null);
+        throw new Error(`SECOP_AUTH_OR_SELECTOR_TIMEOUT: ${err.message}`);
+      }
+
+      // Selección parametrizada de perfil/entidad (SECOP_PROFILE_LABEL opcional + SECOP_ENTITY_NAME)
+      try {
+        await page.waitForTimeout(1500);
+        const entityNormalized = SECOP_ENTITY_NAME.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase();
+
+        if (SECOP_PROFILE_LABEL) {
+          const profileLocator = page.getByText(SECOP_PROFILE_LABEL, { exact: false }).first();
+          if (await profileLocator.count() > 0) {
+            log.info(`Perfil SECOP configurado detectado ("${SECOP_PROFILE_LABEL}"), abriendo selector de entidad...`);
+            await profileLocator.click({ force: true });
+            await page.waitForTimeout(1500);
+
+            const entityLink = page.getByText(SECOP_ENTITY_NAME, { exact: false }).first();
+            if (await entityLink.count() > 0) {
+              log.info(`Seleccionando entidad configurada "${SECOP_ENTITY_NAME}"...`);
+              await Promise.all([
                 page.waitForNavigation({ waitUntil: 'domcontentloaded', timeout: 30000 }).catch(() => null),
-                gobLink.click({ force: true })
-             ]);
-          } else {
-             log.warn("No se encontró 'Gobernación' en el menú de Leonardo Javier");
-             require('fs').writeFileSync(require('path').join(outputDir, `debug_entidad_${Date.now()}.html`), await page.content());
-          }
-        } else {
-          // Fallback a selects
-          const entitySelects = await page.$$('select');
-          let optionFound = false;
-          for (const select of entitySelects) {
-            const options = await select.$$eval('option', opts => opts.map(o => ({ value: o.value, text: o.textContent })));
-            const gobOption = options.find(o => o.text.toUpperCase().includes('GOBERNACIÓN DEL CAUCA') || o.text.toUpperCase().includes('GOBERNACION DEL CAUCA'));
-            if (gobOption) {
-              await select.selectOption(gobOption.value);
-              optionFound = true;
-              log.info("Seleccionada GOBERNACIÓN DEL CAUCA del select. Esperando AJAX...");
-              
-              // Esperar a que termine la petición AJAX disparada por el onchange del select
-              await page.waitForResponse(resp => resp.url().includes('CompanySelectedIndexChanged') && resp.status() === 200, { timeout: 15000 }).catch(() => log.warn("Timeout esperando CompanySelectedIndexChanged"));
-              await page.waitForTimeout(2000); // Dar tiempo al DOM para re-renderizar
-              
-              // Buscar botón Entrar y hacer clic
-              const entrarBtn = await page.$('#btnButton1, input[value="Entrar"], input[title="Entrar"]');
-              if (entrarBtn) {
-                log.info("Haciendo clic en el botón Entrar (#btnButton1)...");
-                await Promise.all([
-                  page.waitForNavigation({ waitUntil: 'domcontentloaded', timeout: 30000 }).catch(async () => { log.warn("Timeout de navegacion al hacer clic en Entrar. URL actual: " + page.url()); await page.screenshot({ path: require('path').join(SCREENSHOTS_DIR, 'debug_post_timeout_entrar.png'), fullPage: true }); }),
-                  entrarBtn.click({ force: true })
-                ]);
-              } else {
-                log.warn("No se encontró el botón Entrar después del select.");
-              }
-              break;
+                entityLink.click({ force: true })
+              ]);
             }
           }
-          if (!optionFound) {
-             log.warn("No se encontró la opción de GOBERNACIÓN DEL CAUCA en los selects.");
-             require('fs').writeFileSync(require('path').join(outputDir, `debug_entidad_${Date.now()}.html`), await page.content());
+        }
+
+        // Selección estándar por <select> de Entidad Estatal (cuando el perfil muestra selector desplegable)
+        const entitySelects = await page.$$('select');
+        let optionFound = false;
+        for (const select of entitySelects) {
+          const optionsList = await select.$$eval('option', opts => opts.map(o => ({ value: o.value, text: o.textContent || '' })));
+          const matchOpt = optionsList.find(o => {
+            const norm = o.text.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase();
+            return norm.includes(entityNormalized);
+          });
+          if (matchOpt) {
+            await select.selectOption(matchOpt.value);
+            optionFound = true;
+            log.info(`Entidad "${SECOP_ENTITY_NAME}" seleccionada en <select>. Esperando actualización AJAX...`);
+            await page.waitForResponse(resp => resp.url().includes('CompanySelectedIndexChanged') && resp.status() === 200, { timeout: 15000 }).catch(() => log.warn('Timeout esperando CompanySelectedIndexChanged'));
+            await page.waitForTimeout(1500);
+
+            const entrarBtn = await page.$('#btnButton1, input[value="Entrar"], input[title="Entrar"], button:has-text("Entrar")');
+            if (entrarBtn) {
+              await Promise.all([
+                page.waitForNavigation({ waitUntil: 'domcontentloaded', timeout: 30000 }).catch(() => null),
+                entrarBtn.click({ force: true })
+              ]);
+            }
+            break;
           }
         }
+
+        if (!optionFound) {
+          log.info(`Sin selector desplegable adicional para entidad "${SECOP_ENTITY_NAME}" (cuenta ya posicionada en contexto activo).`);
+        }
       } catch (err) {
-        log.warn("Error al intentar seleccionar la entidad, continuando... " + err.message);
+        log.warn(`Advertencia durante selección de entidad SECOP II: ${err.message}`);
       }
 
-      log.info('Login exitoso en SECOP II, grabando HTML y screenshot del dashboard...');
-      require('fs').writeFileSync(require('path').join(SCREENSHOTS_DIR, `debug_dashboard_exitoso_${Date.now()}.html`), await page.content());
+      log.info('Login y contexto SECOP II preparados correctamente (solo lectura).');
     }, {
       operacion: 'Login SECOP II',
-      maxRetries: 3
+      maxRetries: 2
     });
 
     // Captura de evidencia post-login
@@ -250,8 +289,8 @@ async function descargarDocumentosSecop(codigoContrato, outputDir, options = {})
         const detalleLink = page.locator(`tr:has-text("${codigoContrato}") a[title="Detalle"], tr:has-text("${codigoContrato}") a:has-text("Detalle")`).first();
         
         if (await detalleLink.count() === 0) {
-            log.error("No se encontró el enlace Detalle para el contrato.");
-            throw new Error(`No se encontró el enlace Detalle en SECOP II para el contrato ${codigoContrato}`);
+            log.error(`SECOP_CONTRACT_NOT_FOUND: No se encontró el enlace Detalle para el contrato ${codigoContrato}`);
+            throw new Error(`SECOP_CONTRACT_NOT_FOUND: No se encontró el enlace Detalle en SECOP II para el contrato ${codigoContrato}`);
         }
         
         diagInfo.href = await detalleLink.getAttribute('href');

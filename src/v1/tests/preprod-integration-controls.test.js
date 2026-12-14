@@ -205,4 +205,85 @@ describe('PREPROD-01 — Controles Granulares de Integración (Fail-Closed)', ()
       }
     }
   });
+
+  test('07. DELIVERY-01 — email-worker en modo IMAP_READ_ONLY=true evita duplicados sin marcar mensajes como leídos', async () => {
+    const prevBlock = process.env.BLOCK_EXTERNAL_INTEGRATIONS;
+    const prevImap = process.env.ENABLE_EMAIL_IMAP;
+    const prevPoll = process.env.DISABLE_EMAIL_POLLING;
+    const prevReadOnly = process.env.IMAP_READ_ONLY;
+
+    process.env.BLOCK_EXTERNAL_INTEGRATIONS = 'false';
+    process.env.ENABLE_EMAIL_IMAP = 'true';
+    process.env.DISABLE_EMAIL_POLLING = 'false';
+    process.env.IMAP_READ_ONLY = 'true';
+
+    try {
+      const seenHashes = new Set();
+      const createdSolicitudes = [];
+      const markSeenSpy = jest.fn();
+      const fakeCorreos = [{
+        id: 501,
+        messageId: '<msg-piloto-501@cauca.gov.co>',
+        mailbox: 'INBOX',
+        from: 'ingeniero.piloto@cauca.gov.co',
+        subject: 'Solicitud certificado SIA contrato 2026-OPS-010 cuenta 2',
+        body: 'Solicito certificado SIA Observa para el contrato 2026-OPS-010 pago 2.'
+      }];
+
+      const deps = {
+        auditoria: { registrar: jest.fn() },
+        solicitudes: {
+          crear: jest.fn((data) => {
+            createdSolicitudes.push(data);
+            return createdSolicitudes.length;
+          })
+        },
+        correosProcesados: {
+          yaProcesado: (mb, h) => seenHashes.has(`${mb}:${h}`),
+          registrar: ({ mailbox, messageIdHash }) => seenHashes.add(`${mailbox}:${messageIdHash}`)
+        },
+        leerCorreos: jest.fn(async () => fakeCorreos),
+        marcarComoLeido: markSeenSpy,
+        esSolicitudCertificado: () => true,
+        extraerDatosCorreo: async () => ({
+          contrato: '2026-OPS-010',
+          contratista: 'Contratista Piloto',
+          correo: 'ingeniero.piloto@cauca.gov.co',
+          numeroPago: '2',
+          numeroActa: 'ACTA-02',
+          confianza: 90
+        }),
+        emitirEvento: jest.fn()
+      };
+
+      // Ciclo 1: crea exactamente 1 solicitud pendiente_aprobacion, NO marca \Seen
+      const r1 = await procesarRevisionCorreo({ data: {} }, deps);
+      expect(r1).toMatchObject({ procesados: 1, duplicadosOmitidos: 0, totalRevisados: 1 });
+      expect(createdSolicitudes).toHaveLength(1);
+      expect(markSeenSpy).not.toHaveBeenCalled();
+
+      // Ciclo 2 sobre el mismo mensaje no marcado: deduplica idempotente sin crear duplicados
+      const r2 = await procesarRevisionCorreo({ data: {} }, deps);
+      expect(r2).toMatchObject({ procesados: 0, duplicadosOmitidos: 1, totalRevisados: 1 });
+      expect(createdSolicitudes).toHaveLength(1);
+      expect(markSeenSpy).not.toHaveBeenCalled();
+    } finally {
+      if (prevBlock === undefined) delete process.env.BLOCK_EXTERNAL_INTEGRATIONS; else process.env.BLOCK_EXTERNAL_INTEGRATIONS = prevBlock;
+      if (prevImap === undefined) delete process.env.ENABLE_EMAIL_IMAP; else process.env.ENABLE_EMAIL_IMAP = prevImap;
+      if (prevPoll === undefined) delete process.env.DISABLE_EMAIL_POLLING; else process.env.DISABLE_EMAIL_POLLING = prevPoll;
+      if (prevReadOnly === undefined) delete process.env.IMAP_READ_ONLY; else process.env.IMAP_READ_ONLY = prevReadOnly;
+    }
+  });
+
+  test('08. DELIVERY-01 — Ausencia de dependencias personales (Leonardo Javier / correos personales) en SECOP y correo', () => {
+    const fs = require('fs');
+    const path = require('path');
+    const secopSrc = fs.readFileSync(path.resolve(__dirname, '../../playwright/secop-download.js'), 'utf8');
+    const emailSrc = fs.readFileSync(path.resolve(__dirname, '../../services/email-service.js'), 'utf8');
+    expect(secopSrc).not.toMatch(/Leonardo Javier/i);
+    expect(secopSrc).not.toContain('1311-2026');
+    expect(secopSrc).toContain('SECOP_ENTITY_NAME');
+    expect(emailSrc).not.toMatch(/leonardo\.bastidas/i);
+    expect(emailSrc).toContain('IMAP_READ_ONLY');
+  });
 });

@@ -1,23 +1,19 @@
 # ==============================================================================
-# RobotSIA 2.1 — Perfil Docker PREPRODUCCIÓN (PREPROD-01)
+# RobotSIA 2.1 RC2 — Perfil Docker PREPRODUCCIÓN (Linux y Windows con Docker)
 # ==============================================================================
-# Entorno completamente independiente del entorno aislado 3100:
-# - Proyecto Compose dedicado: robotsia-preprod
-# - Puerto HTTP loopback dedicado: 127.0.0.1:3104:4000
-# - Volúmenes, redes y Redis independientes (sin reutilizar BD de 3100)
+# - Puerto configurable vía APP_PORT en .env.preprod (defecto: 127.0.0.1:3104)
+# - Sin container_name fijos para evitar colisiones entre despliegues
+# - Volúmenes, redes y Redis independientes por proyecto Compose
 # - Todas las integraciones externas deshabilitadas por defecto (Fail-Closed)
-# - Secretos exclusivamente desde `.env.preprod` (excluido de Git)
+# - Secretos leídos exclusivamente desde `.env.preprod` (excluido de Git)
 # ==============================================================================
-
-name: robotsia-preprod
 
 services:
   preprod-app:
     build:
       context: .
       dockerfile: Dockerfile
-    image: robotsia-preprod-app:2.1
-    container_name: robotsia-preprod-app
+    image: robotsia-preprod-app:2.1-rc2
     restart: unless-stopped
     env_file:
       - .env.preprod
@@ -31,7 +27,7 @@ services:
       - STORAGE_PATH=/storage
       - EXCEL_PATH=/storage/certificados_preprod.xlsx
     ports:
-      - "127.0.0.1:3104:4000"
+      - "${APP_BIND_HOST:-127.0.0.1}:${APP_PORT:-3104}:4000"
     volumes:
       - preprod_app_storage:/storage
       - ./templates:/app/templates:ro
@@ -53,8 +49,7 @@ services:
     build:
       context: .
       dockerfile: Dockerfile.workers
-    image: robotsia-preprod-workers:2.1
-    container_name: robotsia-preprod-workers
+    image: robotsia-preprod-workers:2.1-rc2
     restart: unless-stopped
     env_file:
       - .env.preprod
@@ -85,7 +80,6 @@ services:
 
   preprod-redis:
     image: redis:7-alpine
-    container_name: robotsia-preprod-redis
     restart: unless-stopped
     command:
       - /bin/sh

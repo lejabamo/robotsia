@@ -1,6 +1,10 @@
 node_modules
 npm-debug.log
 .env
+.env.*
+!.env.preprod.example
+dist/
+backups/
 .git
 .gitignore
 storage/*
@@ -19,6 +23,7 @@ fixtures/
 docs/
 deploy/
 scripts/
+!scripts/check-integrations.js
 *.md
 *.ps1
 src/v1/tests/

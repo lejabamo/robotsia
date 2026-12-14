@@ -28,12 +28,14 @@ const queueManager = require('./queues/queue-manager');
 const { createExpedienteRouter } = require('./api/routes/expediente-routes');
 const { createSharedRepositoryFromDatabaseModule, parseCuentaSolicitada } = require('./v2/infrastructure/bridge/DocumentBrainBridge');
 const { normalizeUtcTimestamp } = require('./utils/time');
+const { isRestrictedEnvironment, resolveAppEnvironment } = require('./config/integration-controls');
 const {
   extractCanonicalCoveragePct,
   normalizeSolicitudRecord,
   normalizeAuditoriaRecord,
   normalizeSupervisionRecord
 } = require('./utils/expediente-view-helpers');
+const pkg = require('../package.json');
 
 const log = workflowLogger('SERVER');
 
@@ -460,6 +462,8 @@ app.get('/api/health', async (req, res) => {
   const healthy = redisOk && dbOk;
   res.status(dbOk ? 200 : 503).json({
     status: healthy ? 'healthy' : 'degraded',
+    version: pkg.version || '2.1.0-rc2-preprod',
+    entorno: resolveAppEnvironment(),
     timestamp: new Date().toISOString(),
     services: { redis: redisOk, database: dbOk }
   });
@@ -510,10 +514,15 @@ async function start() {
 
   // 4. Servidor HTTP
   httpServer.listen(config.port, () => {
-    log.info(`✅ Servidor activo en http://localhost:${config.port}`);
+    const envLabel = resolveAppEnvironment();
+    log.info(`✅ Servidor activo en http://localhost:${config.port} (entorno: ${envLabel})`);
     log.info(`📊 Dashboard: http://localhost:${config.port}`);
     log.info(`🔌 API REST:  http://localhost:${config.port}/api`);
-    log.info(`🔐 Login por defecto: admin@sia.local / admin123`);
+    if (!isRestrictedEnvironment()) {
+      log.info('🔐 Modo local/aislado: usuario de pruebas disponible en la base de datos local.');
+    } else {
+      log.info('🔒 Modo restringido: credenciales demo deshabilitadas.');
+    }
     log.info('');
     log.info('=== AGENTE SIA OBSERVA LISTO ===');
   });

@@ -20,6 +20,7 @@ RUN npx playwright install --with-deps chromium
 
 COPY src/ ./src/
 COPY templates/ ./templates/
+COPY scripts/check-integrations.js ./scripts/check-integrations.js
 
 RUN mkdir -p storage/logs storage/certificados downloads screenshots
 

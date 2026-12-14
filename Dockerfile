@@ -14,6 +14,7 @@ RUN npm ci --omit=dev
 # Copiar código fuente
 COPY src/ ./src/
 COPY templates/ ./templates/
+COPY scripts/check-integrations.js ./scripts/check-integrations.js
 
 # Crear directorios de almacenamiento
 RUN mkdir -p storage/logs storage/certificados downloads screenshots

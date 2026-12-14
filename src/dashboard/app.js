@@ -690,7 +690,7 @@ function abrirModalNuevaSolicitud() {
       <div style="display:grid;grid-template-columns:1fr 1fr;gap:1rem">
         <div class="form-group">
           <label for="nsContrato">Código de Contrato *</label>
-          <input type="text" id="nsContrato" class="form-control" placeholder="Ej. 1731-2026" required>
+          <input type="text" id="nsContrato" class="form-control" placeholder="Ej. 2026-OPS-001" required>
         </div>
         <div class="form-group">
           <label for="nsPago">Número de Cuenta / Pago *</label>

@@ -126,7 +126,8 @@ async function startAllWorkers() {
  * Programa la revisión periódica de correos entrantes.
  */
 function setupEmailPolling() {
-  const INTERVALO_MS = 5 * 60 * 1000; // 5 minutos
+  const minutos = Math.max(1, Math.min(1440, parseInt(process.env.IMAP_POLL_INTERVAL_MINUTES || '5', 10) || 5));
+  const INTERVALO_MS = minutos * 60 * 1000;
 
   async function checkEmails() {
     try {

@@ -46,8 +46,9 @@ extract.ps1
 ~$*.xlsx
 *.tmp
 
-# Cobertura y pruebas
+# Cobertura, distribución y pruebas
 coverage/
+dist/
 baseline-test-results.json
 TestSIA/
 fixtures/

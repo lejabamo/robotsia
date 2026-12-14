@@ -38,49 +38,50 @@ let transporter = null;
 function getTransporter() {
   if (transporter) return transporter;
 
+  const smtpAuthMode = String(process.env.SMTP_AUTH_MODE || 'password').trim().toLowerCase();
+  if (smtpAuthMode !== 'password' && smtpAuthMode !== 'none') {
+    throw new Error(`SMTP_AUTH_MODE_NOT_SUPPORTED: Modo SMTP "${smtpAuthMode}" no implementado en RC2 (use "password" o "none")`);
+  }
+
   let smtpHost = process.env.SMTP_HOST || 'localhost';
   if (smtpHost === 'mailpit' && !fs.existsSync('/.dockerenv')) {
     smtpHost = 'localhost';
   }
-  const smtpPort = parseInt(process.env.SMTP_PORT || '1025');
+  const smtpPort = parseInt(process.env.SMTP_PORT || '587', 10);
   const smtpUser = process.env.SMTP_USER || process.env.IMAP_USER || '';
   const smtpPass = process.env.SMTP_PASS || process.env.IMAP_PASS || '';
+  const smtpSecure = process.env.SMTP_SECURE === 'true' || smtpPort === 465;
+  const smtpTlsReject = process.env.SMTP_TLS_REJECT_UNAUTHORIZED !== 'false';
 
   if (process.env.BLOCK_EXTERNAL_INTEGRATIONS !== 'false' && smtpHost !== 'mailpit' && smtpHost !== 'localhost') {
     throw new Error(`Envío SMTP externo bloqueado por interruptor maestro (host: ${smtpHost})`);
   }
 
   if (smtpHost === 'mailpit' || smtpHost === 'localhost') {
-    // Modo de pruebas — sin autenticación, sin TLS
-    log.info(`📧 Correo configurado en modo PRUEBAS → ${smtpHost}:${smtpPort}`);
+    log.info(`📧 Correo configurado en modo LOCAL → ${smtpHost}:${smtpPort}`);
     transporter = nodemailer.createTransport({
       host: smtpHost,
       port: smtpPort,
       secure: false,
       ignoreTLS: true,
     });
-  } else if (smtpHost === 'smtp.gmail.com') {
-    // Gmail con App Password (recomendado para cuenta personal o institucional con 2FA)
-    log.info(`📧 Correo configurado en modo GMAIL → ${smtpHost}:${smtpPort}`);
-    transporter = nodemailer.createTransport({
-      service: 'gmail',
-      auth: {
-        user: smtpUser,
-        pass: smtpPass, // App Password generada en myaccount.google.com/security
-      },
-    });
   } else {
-    // SMTP genérico (cualquier servidor institucional)
-    log.info(`📧 Correo configurado en modo SMTP genérico → ${smtpHost}:${smtpPort}`);
+    log.info(`📧 Correo configurado en modo SMTP (${smtpHost}:${smtpPort}, secure=${smtpSecure}, authMode=${smtpAuthMode})`);
     transporter = nodemailer.createTransport({
       host: smtpHost,
       port: smtpPort,
-      secure: smtpPort === 465,
-      auth: smtpUser ? { user: smtpUser, pass: smtpPass } : undefined,
+      secure: smtpSecure,
+      requireTLS: process.env.SMTP_TLS !== 'false' && !smtpSecure,
+      tls: { rejectUnauthorized: smtpTlsReject },
+      auth: (smtpAuthMode === 'password' && smtpUser) ? { user: smtpUser, pass: smtpPass } : undefined,
     });
   }
 
   return transporter;
+}
+
+function resetTransporter() {
+  transporter = null;
 }
 
 // ==========================================
@@ -124,7 +125,7 @@ async function enviarCorreo(options = {}) {
   }
 
   const mail = getTransporter();
-  const from = process.env.SMTP_USER || process.env.GMAIL_USER || 'sia.educacion@cauca.gov.co';
+  const from = process.env.SMTP_FROM || process.env.SMTP_USER || process.env.IMAP_USER || process.env.GMAIL_USER || 'no-reply@sia.local';
 
   try {
     const mailOptions = {
@@ -172,7 +173,7 @@ async function enviarCorreo(options = {}) {
  * @param {number} filtros.maxResults - Máximo de correos a leer
  * @returns {Promise<Array>} Lista de correos
  */
-async function leerCorreos({ query = 'is:unread', maxResults = 10 } = {}) {
+async function leerCorreos({ query = null, maxResults = 10 } = {}) {
   const imapDecision = evaluateEmailImapAccess();
   if (!imapDecision.allowed) {
     log.warn(`🚫 Lectura de correo bloqueada (${imapDecision.code}): ${imapDecision.reason}`);
@@ -184,14 +185,15 @@ async function leerCorreos({ query = 'is:unread', maxResults = 10 } = {}) {
     return [];
   }
 
-  const smtpHost = process.env.SMTP_HOST || 'mailpit';
+  const imapHost = process.env.IMAP_HOST || '';
+  const smtpHost = process.env.SMTP_HOST || '';
 
-  if (smtpHost === 'mailpit' || smtpHost === 'localhost') {
+  if (!imapHost && (smtpHost === 'mailpit' || smtpHost === 'localhost')) {
     return leerCorreosMailpit(maxResults);
   }
 
-  // En producción/preprod con Gmail IMAP
-  return leerCorreosGmail({ query, maxResults });
+  // Lectura IMAP estándar agnóstica de proveedor (solo lectura por defecto)
+  return leerCorreosImap({ query: query || process.env.IMAP_SEARCH_CRITERIA || 'UNSEEN', maxResults });
 }
 
 /**
@@ -231,117 +233,214 @@ async function leerCorreosMailpit(maxResults = 10) {
 }
 
 /**
- * Lectura de correos via Gmail API (producción).
- * Requiere GOOGLE_SERVICE_ACCOUNT_KEY o credenciales OAuth2 en .env
+ * Lectura IMAP agnóstica de proveedor (Microsoft 365/Exchange, Google Workspace, Zimbra o IMAP estándar).
+ * Por defecto abre el buzón en modo SOLO LECTURA (IMAP_READ_ONLY !== 'false'):
+ * JAMÁS elimina, mueve ni marca mensajes como leídos (\Seen).
  */
-async function leerCorreosGmail({ query = 'UNSEEN', maxResults = 10 }) {
+async function leerCorreosImap({ query = 'UNSEEN', maxResults = 10 }) {
   const imapDecision = evaluateEmailImapAccess();
   if (!imapDecision.allowed || process.env.SIMULATION_MODE === 'true') {
-    log.warn(`🚫 Lectura IMAP Gmail bloqueada (${imapDecision.code || 'SIMULATION_MODE'})`);
+    log.warn(`🚫 Lectura IMAP bloqueada (${imapDecision.code || 'SIMULATION_MODE'})`);
     return [];
+  }
+
+  const authMode = String(process.env.IMAP_AUTH_MODE || 'password').trim().toLowerCase();
+  if (authMode !== 'password') {
+    throw new Error(`IMAP_AUTH_MODE_NOT_SUPPORTED: Modo IMAP "${authMode}" no implementado en RC2 (autenticación soportada: "password"; para OAuth2/XOAUTH2 se requiere extensión futura)`);
   }
 
   const imap = require('imap-simple');
   const simpleParser = require('mailparser').simpleParser;
 
+  const imapHost = String(process.env.IMAP_HOST || '').trim();
+  const imapPort = parseInt(process.env.IMAP_PORT || '993', 10);
+  const imapTls = process.env.IMAP_TLS !== 'false';
+  const mailbox = String(process.env.IMAP_MAILBOX || 'INBOX').trim() || 'INBOX';
+  const readOnly = process.env.IMAP_READ_ONLY !== 'false';
+
   const imapConfig = {
     imap: {
       user: process.env.IMAP_USER,
       password: process.env.IMAP_PASS,
-      host: process.env.IMAP_HOST || 'imap.gmail.com',
-      port: parseInt(process.env.IMAP_PORT || '993'),
-      tls: true,
+      host: imapHost,
+      port: imapPort,
+      tls: imapTls,
       tlsOptions: { rejectUnauthorized: process.env.IMAP_REJECT_UNAUTHORIZED === 'false' ? false : true },
-      authTimeout: parseInt(process.env.IMAP_AUTH_TIMEOUT_MS || '30000')
+      authTimeout: parseInt(process.env.IMAP_AUTH_TIMEOUT_MS || '30000', 10)
     }
   };
 
-  if (!imapConfig.imap.user || !imapConfig.imap.password) {
-    log.warn('Credenciales IMAP no configuradas en entorno. Omitiendo lectura.');
+  if (!imapConfig.imap.host || !imapConfig.imap.user || !imapConfig.imap.password) {
+    log.warn('Parámetros IMAP incompletos (IMAP_HOST, IMAP_USER o IMAP_PASS). Omitiendo lectura.');
     return [];
   }
 
+  let connection;
   try {
-    const connection = await imap.connect(imapConfig);
-    await connection.openBox('INBOX');
+    connection = await imap.connect(imapConfig);
+    await connection.openBox(mailbox, readOnly);
 
+    const searchCriteria = [query || 'UNSEEN'];
     const fromFilter = String(process.env.IMAP_FROM_FILTER || '').trim();
-    const searchCriteria = fromFilter ? [query, ['FROM', fromFilter]] : [query];
+    const subjectFilter = String(process.env.IMAP_SUBJECT_FILTER || '').trim();
+    if (fromFilter) searchCriteria.push(['FROM', fromFilter]);
+    if (subjectFilter) searchCriteria.push(['SUBJECT', subjectFilter]);
+
     const fetchOptions = {
-      bodies: [''], // Fetch the entire email
-      markSeen: false, // No marcamos como leído hasta que se procese con éxito
+      bodies: [''],
+      markSeen: false,
       struct: true
     };
 
     const messages = await connection.search(searchCriteria, fetchOptions);
-    log.info(`${messages.length} correo(s) encontrados en Gmail (IMAP)`);
+    log.info(`${messages.length} correo(s) encontrados en IMAP (${imapHost}/${mailbox}, readOnly=${readOnly})`);
 
     const correos = [];
-    let limit = Math.min(messages.length, maxResults);
-    
+    const limit = Math.min(messages.length, maxResults);
+
     for (let i = 0; i < limit; i++) {
       const msg = messages[i];
       const all = msg.parts.find(part => part.which === '');
       const parsed = await simpleParser(all.body);
 
       correos.push({
-        id: msg.attributes.uid, // Usamos UID como identificador para marcarlo luego
+        id: msg.attributes.uid,
+        messageId: parsed.messageId || null,
+        mailbox,
         subject: parsed.subject || '',
-        from: parsed.from?.value[0]?.address || '',
+        from: parsed.from?.value?.[0]?.address || '',
         date: parsed.date || new Date(),
-        body: parsed.text || '', // Texto plano
+        body: parsed.text || '',
         adjuntos: []
       });
     }
 
-    connection.end();
     return correos;
   } catch (error) {
-    log.error(`Error leyendo correos IMAP: ${error.message}`);
+    log.error(`Error leyendo correos IMAP (${imapHost}): ${error.message}`);
     return [];
+  } finally {
+    if (connection) {
+      try { connection.end(); } catch (_e) {}
+    }
   }
 }
 
 /**
- * Marca un correo como leído (solo aplica en Gmail API).
+ * Marca un correo como leído ÚNICAMENTE si IMAP_READ_ONLY='false' de forma explícita.
+ * En pruebas iniciales institucionales (IMAP_READ_ONLY=true por defecto), jamás altera el buzón.
  */
 async function marcarComoLeido(messageId) {
   const imapDecision = evaluateEmailImapAccess();
   if (!imapDecision.allowed || process.env.SIMULATION_MODE === 'true') {
-    return;
+    return { modified: false, reason: 'IMAP_DISABLED' };
+  }
+  if (process.env.IMAP_READ_ONLY !== 'false') {
+    log.info(`🔒 IMAP_READ_ONLY=true: no se marca como leído el mensaje UID ${messageId} (buzón intacto)`);
+    return { modified: false, reason: 'IMAP_READ_ONLY_ACTIVE' };
   }
 
-  const smtpHost = process.env.SMTP_HOST || 'mailpit';
-  if (smtpHost === 'mailpit') return; // Mailpit no requiere marcar
+  const imapHost = String(process.env.IMAP_HOST || '').trim();
+  if (!imapHost || !process.env.IMAP_USER || !process.env.IMAP_PASS) {
+    return { modified: false, reason: 'IMAP_CONFIG_INCOMPLETE' };
+  }
 
   const imap = require('imap-simple');
-  const config = {
+  const mailbox = String(process.env.IMAP_MAILBOX || 'INBOX').trim() || 'INBOX';
+  const imapConfig = {
     imap: {
       user: process.env.IMAP_USER,
       password: process.env.IMAP_PASS,
-      host: 'imap.gmail.com',
-      port: 993,
-      tls: true,
+      host: imapHost,
+      port: parseInt(process.env.IMAP_PORT || '993', 10),
+      tls: process.env.IMAP_TLS !== 'false',
       tlsOptions: { rejectUnauthorized: process.env.IMAP_REJECT_UNAUTHORIZED === 'false' ? false : true },
-      authTimeout: parseInt(process.env.IMAP_AUTH_TIMEOUT_MS || '30000')
+      authTimeout: parseInt(process.env.IMAP_AUTH_TIMEOUT_MS || '30000', 10)
     }
   };
 
-  if (!config.imap.user || !config.imap.password) return;
-
+  let connection;
   try {
-    const connection = await imap.connect(config);
-    await connection.openBox('INBOX');
+    connection = await imap.connect(imapConfig);
+    await connection.openBox(mailbox, false);
     await connection.addFlags(messageId, '\\Seen');
-    log.info(`Correo UID ${messageId} marcado como leído`);
-    connection.end();
+    log.info(`Correo UID ${messageId} marcado como leído en ${mailbox}`);
+    return { modified: true };
   } catch (error) {
     log.error(`Error al marcar como leído (IMAP): ${error.message}`);
+    return { modified: false, error: error.message };
+  } finally {
+    if (connection) {
+      try { connection.end(); } catch (_e) {}
+    }
   }
+}
+
+/**
+ * Verificación bajo demanda de conectividad IMAP o SMTP (sin enviar correos ni modificar buzón).
+ */
+async function verificarConectividadCorreo({ tipo = 'imap' } = {}) {
+  if (tipo === 'imap') {
+    const decision = evaluateEmailImapAccess();
+    if (!decision.allowed) return { ok: false, bloqueado: true, code: decision.code, reason: decision.reason };
+    const authMode = String(process.env.IMAP_AUTH_MODE || 'password').trim().toLowerCase();
+    if (authMode !== 'password') {
+      return { ok: false, code: 'IMAP_AUTH_MODE_NOT_SUPPORTED', reason: `Modo "${authMode}" no implementado en RC2` };
+    }
+    const imap = require('imap-simple');
+    const host = String(process.env.IMAP_HOST || '').trim();
+    const mailbox = String(process.env.IMAP_MAILBOX || 'INBOX').trim() || 'INBOX';
+    if (!host || !process.env.IMAP_USER || !process.env.IMAP_PASS) {
+      return { ok: false, code: 'IMAP_CONFIG_INCOMPLETE', reason: 'Faltan IMAP_HOST, IMAP_USER o IMAP_PASS' };
+    }
+    let conn;
+    try {
+      conn = await imap.connect({
+        imap: {
+          user: process.env.IMAP_USER,
+          password: process.env.IMAP_PASS,
+          host,
+          port: parseInt(process.env.IMAP_PORT || '993', 10),
+          tls: process.env.IMAP_TLS !== 'false',
+          tlsOptions: { rejectUnauthorized: process.env.IMAP_REJECT_UNAUTHORIZED === 'false' ? false : true },
+          authTimeout: parseInt(process.env.IMAP_AUTH_TIMEOUT_MS || '15000', 10)
+        }
+      });
+      const box = await conn.openBox(mailbox, true);
+      return { ok: true, tipo: 'imap', host, mailbox, readOnly: true, totalMensajes: box?.messages?.total ?? null };
+    } finally {
+      if (conn) { try { conn.end(); } catch (_e) {} }
+    }
+  }
+
+  if (tipo === 'smtp') {
+    const { evaluateIntegrationPolicy } = require('../config/integration-controls');
+    const policy = evaluateIntegrationPolicy();
+    if (policy.efectivo.bloqueoMaestro) {
+      return { ok: false, bloqueado: true, code: 'MASTER_KILL_SWITCH:BLOCK_EXTERNAL_INTEGRATIONS' };
+    }
+    if (!policy.efectivo.emailSmtp) {
+      return { ok: false, bloqueado: true, code: 'EMAIL_SMTP_DISABLED' };
+    }
+    resetTransporter();
+    const mail = getTransporter();
+    await mail.verify();
+    return {
+      ok: true,
+      tipo: 'smtp',
+      host: process.env.SMTP_HOST,
+      port: parseInt(process.env.SMTP_PORT || '587', 10),
+      destinatariosPermitidosCount: policy.efectivo.destinatariosPermitidosCount
+    };
+  }
+
+  throw new Error(`Tipo de verificación no soportado: ${tipo}`);
 }
 
 module.exports = {
   enviarCorreo,
   leerCorreos,
   marcarComoLeido,
+  verificarConectividadCorreo,
+  resetTransporter,
 };

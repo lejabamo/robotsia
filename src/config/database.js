@@ -130,6 +130,20 @@ function initDatabase() {
       FOREIGN KEY (solicitud_id) REFERENCES solicitudes(id)
     );
 
+    -- Correos institucionales ya procesados (evita duplicados sin marcar \Seen ni modificar el buzón)
+    CREATE TABLE IF NOT EXISTS correos_procesados (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      mailbox TEXT NOT NULL,
+      uid TEXT,
+      message_id_hash TEXT NOT NULL,
+      remitente TEXT,
+      asunto TEXT,
+      solicitud_id INTEGER,
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      UNIQUE(mailbox, message_id_hash),
+      FOREIGN KEY (solicitud_id) REFERENCES solicitudes(id)
+    );
+
     -- Índices
     CREATE INDEX IF NOT EXISTS idx_solicitudes_estado ON solicitudes(estado);
     CREATE INDEX IF NOT EXISTS idx_solicitudes_contrato ON solicitudes(contrato);
@@ -137,6 +151,7 @@ function initDatabase() {
     CREATE INDEX IF NOT EXISTS idx_auditoria_nivel ON auditoria(nivel);
     CREATE INDEX IF NOT EXISTS idx_jobs_solicitud ON jobs(solicitud_id);
     CREATE INDEX IF NOT EXISTS idx_jobs_queue ON jobs(queue_name);
+    CREATE INDEX IF NOT EXISTS idx_correos_proc_hash ON correos_procesados(mailbox, message_id_hash);
   `);
 
   // Gestión segura de usuario administrador inicial:
@@ -323,9 +338,9 @@ const usuarios = {
   },
 
   verificarPassword(email, password) {
-    // Impedir uso de credenciales de prueba en despliegue institucional (producción)
-    if (process.env.NODE_ENV === 'production' && email === 'admin@sia.local' && password === 'admin123') {
-      log.warn('Intento bloqueado de autenticación con credenciales de prueba en producción');
+    // Impedir uso de credenciales de prueba en preproducción o producción
+    if (isRestrictedEnvironment() && email === 'admin@sia.local' && password === 'admin123') {
+      log.warn('Intento bloqueado de autenticación con credenciales de prueba en entorno restringido');
       return null;
     }
     const user = usuarios.porEmail(email);
@@ -363,6 +378,23 @@ const supervisiones = {
   }
 };
 
+// --- Correos procesados (deduplicación en modo lectura sin alterar buzón) ---
+const correosProcesados = {
+  yaProcesado(mailbox, messageIdHash) {
+    const row = getDb().prepare(
+      'SELECT id, solicitud_id FROM correos_procesados WHERE mailbox = ? AND message_id_hash = ?'
+    ).get(String(mailbox || 'INBOX'), String(messageIdHash));
+    return Boolean(row);
+  },
+
+  registrar({ mailbox = 'INBOX', uid = null, messageIdHash, remitente = null, asunto = null, solicitudId = null }) {
+    getDb().prepare(`
+      INSERT OR IGNORE INTO correos_procesados (mailbox, uid, message_id_hash, remitente, asunto, solicitud_id)
+      VALUES (?, ?, ?, ?, ?, ?)
+    `).run(String(mailbox), uid !== null ? String(uid) : null, String(messageIdHash), remitente, asunto, solicitudId);
+  }
+};
+
 function cerrar() { if (db) db.close(); }
 
-module.exports = { initDatabase, getDb, solicitudes, auditoria, usuarios, supervisiones, cerrar };
+module.exports = { initDatabase, getDb, solicitudes, auditoria, usuarios, supervisiones, correosProcesados, cerrar };
