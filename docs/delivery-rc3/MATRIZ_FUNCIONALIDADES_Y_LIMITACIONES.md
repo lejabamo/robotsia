@@ -1,0 +1,16 @@
+# Matriz de Funcionalidades y Limitaciones — RobotSIA 2.1 RC3 Feature Complete
+
+Esta matriz distingue estrictamente lo **verificado localmente en ejecución real**, lo **verificado mediante simulación** y lo **pendiente de calibración institucional con credenciales reales**.
+
+| Capacidad / Módulo | Estado Real | Evidencia / Detalle |
+|---|---|---|
+| **AGENT-01: Cerebro Documental V2** (clasificación por contenido, multipágina, conflictos, consolidación, SQLite único) | **Implementado y ejecutado localmente** | Aprobado en SAF-02-R1, SAF-02-R2 y SAF-03-R2; 204/204 pruebas Jest en verde. |
+| **AGENT-02: Generación Word (`.docx`) y Excel (`.xlsx`)** (Persona Natural y Persona Jurídica, Fail-Closed, aprobación inmutable, regeneración versionada) | **Implementado y ejecutado localmente** | Validado con plantillas oficiales `plantilla_persona_natural.docx` y `plantilla_persona_juridica.docx` (incluyendo `EMP_CONTRATISTA` y `NIT`), descarga autenticada y persistencia en instalación limpia Docker. |
+| **AGENT-03: OCR Local (Tesseract español + Poppler)** (selectivo por página, preservación de original, derivado `_ocr/*.json`, caché SHA-256, guardia de revisión humana) | **Implementado y ejecutado localmente** | Ejecutado en contenedor Docker real con `tesseract-ocr-spa` sobre PDF escaneado solo imagen + pruebas unitarias de calidad ambigua y caché. |
+| **RBAC, Gestión de Usuarios y Frontend Offline** (`admin`, `ingeniero`, `operador`, 403 en backend, cero CDN externos, visor PDF.js local, `TRUST_PROXY`) | **Implementado y ejecutado localmente** | Probado en pruebas HTTP integrales y en instalación limpia Docker. |
+| **Borradores de Respuesta y Aprobación Humana** (vinculación de adjuntos aprobados, edición, aprobación, bloqueo Fail-Closed SMTP) | **Implementado y ejecutado localmente** | Verificado extremo a extremo en pruebas integrales y en Dashboard. |
+| **OAuth2 / XOAUTH2 (IMAP/SMTP) y Envío SMTP** | **Probado mediante simulación / Pendiente calibración institucional** | Construcción RFC 7628, renovación/caché de token y controles Fail-Closed probados con proveedores simulados; requiere prueba real contra `infraestructura.sise@cauca.gov.co` (MAIL-01/02/03). |
+| **SECOP II (descarga solo lectura parametrizada)** | **Pendiente de calibración institucional** | Código parametrizado (`SECOP_ENTITY_NAME`, `SECOP_PROFILE_LABEL`), cero referencias personales; requiere credenciales reales y validación SECOP-01. |
+| **SIA Observa (navegación, `DRY_RUN`, verificación previa/posterior, protección de escrituras ambiguas)** | **Probado mediante simulación / Pendiente calibración institucional** | Gate de 10 controles, prevención de duplicados y no-reintento tras escritura ambigua probados localmente; selectores Playwright pendientes de calibración real en SIA-01 (`SIA_DRY_RUN=true`). |
+| **Firma digital criptográfica avanzada / integración nativa con gestor documental ORFEO/Mercurio** | **No implementado** | Fuera del alcance RC3; el certificado aprobado se descarga en `.docx` para firma institucional. |
+| **Segmentación física automática de PDFs compuestos** | **No implementado** | El Cerebro Documental detecta segmentos lógicos por página sin alterar el PDF original; la separación física queda para fase posterior si se requiere. |

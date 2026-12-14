@@ -1,6 +1,6 @@
 {
   "name": "automatizacion-sia-observa",
-  "version": "2.1.0-rc2-preprod",
+  "version": "2.1.0-rc3-feature-complete",
   "description": "Agente profesional de automatización para Certificados SIA Observa — Gobernación del Cauca",
   "main": "src/server.js",
   "scripts": {
@@ -40,6 +40,11 @@
   "devDependencies": {
     "jest": "^30.4.2",
     "nodemon": "^3.1.7"
+  },
+  "jest": {
+    "modulePathIgnorePatterns": [
+      "<rootDir>/dist/"
+    ]
   },
   "engines": {
     "node": ">=18.0.0"

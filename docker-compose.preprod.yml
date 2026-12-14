@@ -1,5 +1,5 @@
 # ==============================================================================
-# RobotSIA 2.1 RC2 — Perfil Docker PREPRODUCCIÓN (Linux y Windows con Docker)
+# RobotSIA 2.1 RC3 FEATURE COMPLETE — Perfil Docker PREPRODUCCIÓN (Linux y Windows con Docker)
 # ==============================================================================
 # - Puerto configurable vía APP_PORT en .env.preprod (defecto: 127.0.0.1:3104)
 # - Sin container_name fijos para evitar colisiones entre despliegues
@@ -13,7 +13,7 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
-    image: robotsia-preprod-app:2.1-rc2
+    image: robotsia-preprod-app:2.1-rc3
     restart: unless-stopped
     env_file:
       - .env.preprod
@@ -49,7 +49,7 @@ services:
     build:
       context: .
       dockerfile: Dockerfile.workers
-    image: robotsia-preprod-workers:2.1-rc2
+    image: robotsia-preprod-workers:2.1-rc3
     restart: unless-stopped
     env_file:
       - .env.preprod
