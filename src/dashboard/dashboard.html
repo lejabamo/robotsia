@@ -966,20 +966,26 @@
       <div class="sidebar-brand">
         <div class="brand-kicker">Gobernación del Cauca</div>
         <h1>Secretaría de Educación y Cultura</h1>
-        <small>SIA Observa · RobotSIA 2.1 RC2</small>
+        <small>SIA Observa · RobotSIA 2.1 RC3</small>
       </div>
       <nav class="sidebar-nav">
-        <div class="nav-item active" onclick="navigate('dashboard', this)">
+        <div class="nav-item active" id="navDashboard" onclick="navigate('dashboard', this)">
           <span class="icon">📊</span> Dashboard
         </div>
-        <div class="nav-item" onclick="navigate('solicitudes', this)">
+        <div class="nav-item" id="navSolicitudes" onclick="navigate('solicitudes', this)">
           <span class="icon">📋</span> Solicitudes
           <span class="nav-badge" id="badgePendientes" style="display:none">0</span>
         </div>
-        <div class="nav-item" onclick="navigate('colas', this)">
+        <div class="nav-item" id="navColas" style="display:none" onclick="navigate('colas', this)">
           <span class="icon">⚙️</span> Colas de Trabajo
         </div>
-        <div class="nav-item" onclick="navigate('auditoria', this)">
+        <div class="nav-item" id="navDiagnostico" style="display:none" onclick="navigate('diagnostico', this)">
+          <span class="icon">🩺</span> Diagnóstico Técnico
+        </div>
+        <div class="nav-item" id="navUsuarios" style="display:none" onclick="navigate('usuarios', this)">
+          <span class="icon">👥</span> Usuarios y Roles
+        </div>
+        <div class="nav-item" id="navAuditoria" onclick="navigate('auditoria', this)">
           <span class="icon">📜</span> Auditoría
         </div>
       </nav>

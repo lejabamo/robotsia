@@ -16,6 +16,8 @@ let filtroEstadoActual = null;
 let currentExpedienteSolicitudId = null;
 let currentExpedienteData = null;
 let currentSolicitudDetailData = null;
+let currentExpedienteDocsGenData = null;
+let currentExpedienteRespuestasData = null;
 let currentExpedienteTab = 'conflictos';
 let activePdfBlobUrl = null;
 let autoRefreshTimer = null;
@@ -69,7 +71,63 @@ function esc(val) {
 }
 
 function canOperate() {
-  return currentUser && (currentUser.rol === 'admin' || currentUser.rol === 'supervisor');
+  if (runtimeConfig?.permisos?.puedeOperar !== undefined) return Boolean(runtimeConfig.permisos.puedeOperar);
+  return currentUser && ['admin', 'ingeniero', 'operador', 'supervisor'].includes(currentUser.rol);
+}
+
+function canViewDiagnostics() {
+  if (runtimeConfig?.permisos?.puedeVerDiagnostico !== undefined) return Boolean(runtimeConfig.permisos.puedeVerDiagnostico);
+  return currentUser && ['admin', 'ingeniero'].includes(currentUser.rol);
+}
+
+function canManageUsers() {
+  if (runtimeConfig?.permisos?.puedeGestionarUsuarios !== undefined) return Boolean(runtimeConfig.permisos.puedeGestionarUsuarios);
+  return currentUser && currentUser.rol === 'admin';
+}
+
+function getRoleDisplayLabel(rol) {
+  const labels = {
+    admin: 'Administrador Técnico',
+    ingeniero: 'Ingeniero de Soporte',
+    operador: 'Operador SIA',
+    supervisor: 'Operador / Supervisor SIA',
+    visor: 'Consulta (Solo lectura)'
+  };
+  return labels[rol] || rol || 'Usuario';
+}
+
+function traducirMotivoBloqueo(codigoRaw) {
+  const code = String(codigoRaw || '');
+  if (code.startsWith('VERSION_CONFLICT_REQUIRES_REVIEW:')) {
+    const tipo = code.split(':')[1] || 'documento';
+    return `Existen múltiples versiones del documento (${tipo.replace(/_/g, ' ')}) para la misma cuenta. Compare las versiones y seleccione cuál es válida.`;
+  }
+  if (code.startsWith('MISSING_MANDATORY_SLOT:') || code.startsWith('MISSING_MANDATORY_DOCUMENT:')) {
+    const tipo = (code.split(':')[1] || '').split('::')[0] || 'documento obligatorio';
+    return `Falta adjuntar un documento obligatorio: ${tipo.replace(/_/g, ' ')}.`;
+  }
+  if (code.startsWith('UNVERIFIED_CONTRACT_IDENTITY:')) {
+    return 'Uno de los documentos obligatorios no acredita con evidencia suficiente el número de contrato.';
+  }
+  if (code.startsWith('OCR_REQUIRES_HUMAN_REVIEW:')) {
+    return 'Un documento escaneado procesado con OCR local presenta calidad ambigua o baja confianza y requiere verificación humana.';
+  }
+  if (code.startsWith('PENDING_OCR')) {
+    return 'Hay archivos escaneados sin texto legible pendientes de OCR o reemplazo por una versión más nítida.';
+  }
+  if (code.startsWith('SIA_PREVIOUS_UPLOAD_AMBIGUOUS') || code.startsWith('SIA_UPLOAD_OUTCOME_AMBIGUOUS')) {
+    return 'Un intento anterior de carga en SIA Observa terminó con resultado incierto. Verifique directamente en SIA Observa antes de reintentar.';
+  }
+  if (code.startsWith('SECURITY_ALERT:')) {
+    return 'Se detectó una alerta de seguridad en el contenido de un documento. Requiere revisión antes de continuar.';
+  }
+  if (code.startsWith('CONTRADICTION:')) {
+    return 'Se detectó una contradicción material entre documentos del contrato. Revise la pestaña de Datos Consolidados.';
+  }
+  if (code.startsWith('EXTERNAL_INTEGRATION_DISABLED:')) {
+    return 'La integración externa correspondiente está deshabilitada por configuración de seguridad.';
+  }
+  return code;
 }
 
 function formatBytes(bytes) {
@@ -128,7 +186,7 @@ async function showApp() {
     const payload = JSON.parse(atob(token.split('.')[1]));
     currentUser = payload;
     document.getElementById('userName').textContent = payload.nombre;
-    document.getElementById('userRole').textContent = payload.rol === 'admin' ? 'Administrador' : payload.rol === 'supervisor' ? 'Supervisor' : 'Visor';
+    document.getElementById('userRole').textContent = getRoleDisplayLabel(payload.rol);
     document.getElementById('userAvatar').textContent = payload.nombre.charAt(0).toUpperCase();
   } catch (e) {
     console.error('Error parseando token:', e);
@@ -137,6 +195,12 @@ async function showApp() {
   await cargarRuntimeConfig();
   const btnNueva = document.getElementById('btnNuevaSolicitud');
   if (btnNueva) btnNueva.style.display = canOperate() ? 'inline-flex' : 'none';
+  const navColas = document.getElementById('navColas');
+  const navDiag = document.getElementById('navDiagnostico');
+  const navUsers = document.getElementById('navUsuarios');
+  if (navColas) navColas.style.display = canViewDiagnostics() ? 'flex' : 'none';
+  if (navDiag) navDiag.style.display = canViewDiagnostics() ? 'flex' : 'none';
+  if (navUsers) navUsers.style.display = canManageUsers() ? 'flex' : 'none';
 
   initWebSocket();
   navigate(currentView);
@@ -194,8 +258,8 @@ function renderPreprodStatusBar(cfg) {
   bar.innerHTML = [
     envTag,
     chip('Bloqueo maestro', ints.bloqueoMaestro, 'master'),
-    chip('Gmail IMAP', ints.emailImap),
-    chip('Gmail SMTP', ints.emailSmtp),
+    chip('Correo IMAP', ints.emailImap),
+    chip('Correo SMTP', ints.emailSmtp),
     chip('SECOP II', ints.secop),
     chip('SIA Observa', ints.siaNavegacion),
     chip('Carga real SIA', ints.siaCargaReal),
@@ -256,9 +320,9 @@ async function apiGet(url) {
   return data;
 }
 
-async function apiPostJson(url, body = {}) {
+async function apiSendJson(method, url, body = {}) {
   const res = await fetch(url, {
-    method: 'POST',
+    method,
     headers: {
       'Content-Type': 'application/json',
       'Authorization': `Bearer ${token}`
@@ -277,6 +341,18 @@ async function apiPostJson(url, body = {}) {
     throw err;
   }
   return data;
+}
+
+async function apiPostJson(url, body = {}) {
+  return apiSendJson('POST', url, body);
+}
+
+async function apiPutJson(url, body = {}) {
+  return apiSendJson('PUT', url, body);
+}
+
+async function apiPatchJson(url, body = {}) {
+  return apiSendJson('PATCH', url, body);
 }
 
 // ==========================================
@@ -346,6 +422,8 @@ function navigate(view, element = null) {
     'solicitudes': 'Listado de Solicitudes',
     'expediente': 'Expediente Documental Interactivo (V2)',
     'colas': 'Monitoreo de Colas de Trabajo',
+    'diagnostico': 'Diagnóstico Técnico y Salud del Sistema',
+    'usuarios': 'Gestión de Usuarios y Roles Institucionales',
     'auditoria': 'Bitácora de Auditoría e Incidencias'
   };
 
@@ -360,6 +438,10 @@ function navigate(view, element = null) {
     renderSolicitudes();
   } else if (view === 'colas') {
     renderColas();
+  } else if (view === 'diagnostico') {
+    renderDiagnostico();
+  } else if (view === 'usuarios') {
+    renderUsuarios();
   } else if (view === 'auditoria') {
     renderAuditoria();
   }
@@ -840,13 +922,17 @@ async function cargarExpedienteView(solicitudId, { silent = false } = {}) {
     contentArea.innerHTML = '<div class="empty-state">Cargando expediente documental V2...</div>';
   }
   try {
-    const [expRes, solRes] = await Promise.all([
+    const [expRes, solRes, docsRes, respRes] = await Promise.all([
       apiGet(`/api/solicitudes/${solicitudId}/expediente`),
-      apiGet(`/api/solicitudes/${solicitudId}`)
+      apiGet(`/api/solicitudes/${solicitudId}`),
+      apiGet(`/api/solicitudes/${solicitudId}/documentos-generados`).catch(() => null),
+      apiGet(`/api/solicitudes/${solicitudId}/respuestas`).catch(() => null)
     ]);
     if (!expRes || !solRes) return;
     currentExpedienteData = expRes.data;
     currentSolicitudDetailData = solRes.data;
+    currentExpedienteDocsGenData = docsRes?.data || { prevalidacion: null, documentos: [] };
+    currentExpedienteRespuestasData = respRes?.data || { borradores: [], adjuntosAprobadosDisponibles: [] };
     renderExpedienteView();
   } catch (err) {
     showToast(`Error cargando expediente: ${err.message}`, 'error');
@@ -946,12 +1032,15 @@ function renderExpedienteView() {
     `;
   } else if (exp && exp.bloqueado) {
     const motivos = data.completitud?.motivosBloqueo || [];
+    const motivosHumanos = motivos.map(m => `<li>${esc(traducirMotivoBloqueo(m))}</li>`).join('');
     bannerHtml = `
       <div class="exp-alert-box">
-        <strong>⚠️ Bloqueo documental activo (v${exp.versionConcurrencia}) — Autorización SIA bloqueada por dominio V2</strong>
-        <div style="margin-top:6px;font-size:0.9rem">
-          Motivos detectados: ${motivos.map(m => `<span class="evidence-chip"><code>${esc(m)}</code></span>`).join(' ')}
-        </div>
+        <strong>⚠️ Expediente detenido por verificación documental (v${exp.versionConcurrencia})</strong>
+        <ul style="margin:6px 0 0 1.25rem;font-size:0.92rem;line-height:1.5">${motivosHumanos}</ul>
+        <details style="margin-top:8px;font-size:0.82rem;color:var(--text-3)">
+          <summary style="cursor:pointer;font-weight:600">Ver detalle técnico</summary>
+          <div style="margin-top:4px">${motivos.map(m => `<span class="evidence-chip"><code>${esc(m)}</code></span>`).join(' ')}</div>
+        </details>
       </div>
     `;
   } else if (!data.analizado) {
@@ -1019,7 +1108,7 @@ function renderExpedienteView() {
           <button class="btn btn-approve" id="btnAutorizarSia" onclick="abrirModalAutorizarSia(${s.id})" ${canAuthorizeSia ? '' : `disabled title="${esc(authDisabledReason)}"`}>
             🛡️ Autorizar carga SIA
           </button>
-          <button class="btn btn-outline" id="btnReanudarProceso" onclick="reanudarProcesoExpediente(${s.id}, '${exp?.autorizadoParaSia ? 'cargar_sia' : 'auto'}')">
+          <button class="btn btn-outline" id="btnReanudarProceso" onclick="${exp?.autorizadoParaSia ? `abrirModalConfirmarCargaSia(${s.id})` : `reanudarProcesoExpediente(${s.id}, 'auto')`}">
             ▶️ ${exp?.autorizadoParaSia ? 'Ejecutar / Reanudar carga SIA' : 'Reanudar / Recuperar'}
           </button>
         ` : '<span class="badge badge-pending">Modo solo lectura (Visor)</span>'}
@@ -1062,6 +1151,12 @@ function renderExpedienteView() {
       <button class="exp-tab ${currentExpedienteTab === 'consolidados' ? 'active' : ''}" onclick="switchExpedienteTab('consolidados')">
         📑 Datos Consolidados V2
       </button>
+      <button class="exp-tab ${currentExpedienteTab === 'certificados' ? 'active' : ''}" onclick="switchExpedienteTab('certificados')">
+        📝 Certificados (Word/Excel) (${(currentExpedienteDocsGenData?.documentos || []).length})
+      </button>
+      <button class="exp-tab ${currentExpedienteTab === 'respuestas' ? 'active' : ''}" onclick="switchExpedienteTab('respuestas')">
+        ✉️ Respuestas (${(currentExpedienteRespuestasData?.borradores || []).length})
+      </button>
       <button class="exp-tab ${currentExpedienteTab === 'decisiones' ? 'active' : ''}" onclick="switchExpedienteTab('decisiones')">
         ⚖️ Decisiones y Auditoría (${(data.decisionesHumanas || []).length})
       </button>
@@ -1080,6 +1175,8 @@ function renderExpedienteTabBody(data, solDetail) {
   if (currentExpedienteTab === 'conflictos') return renderTabConflictosYSlots(data);
   if (currentExpedienteTab === 'inventario') return renderTabInventarioYEvidencias(data);
   if (currentExpedienteTab === 'consolidados') return renderTabDatosConsolidados(data);
+  if (currentExpedienteTab === 'certificados') return renderTabCertificadosV2(data);
+  if (currentExpedienteTab === 'respuestas') return renderTabRespuestas(data);
   if (currentExpedienteTab === 'decisiones') return renderTabDecisionesYAuditoria(data, solDetail);
   return '';
 }
@@ -1294,6 +1391,7 @@ function renderTabInventarioYEvidencias(data) {
                     <strong>${esc(f.nombreArchivo)}</strong>
                     ${f.esDocumentoCompuesto ? '<span class="badge badge-active" style="font-size:0.7rem;padding:2px 6px;margin-left:4px">Compuesto</span>' : ''}
                     ${f.esDuplicadoFisico ? '<span class="badge badge-pending" style="font-size:0.7rem;padding:2px 6px;margin-left:4px">Duplicado SHA</span>' : ''}
+                    ${f.ocrMetadata?.aplicado ? `<span class="badge ${f.ocrMetadata.requiereRevisionHumana ? 'badge-pending' : 'badge-active'}" style="font-size:0.7rem;padding:2px 6px;margin-left:4px">OCR Local (${esc(f.ocrMetadata.calidadOcr)} · ${esc(f.ocrMetadata.confianzaPromedio)}%)</span>` : ''}
                     <div style="font-size:0.76rem;color:var(--text-3)"><code>${esc(f.hashFisico.slice(0, 14))}…</code></div>
                   </td>
                   <td><strong>${esc(f.tipoPrimario)}</strong></td>
@@ -2017,6 +2115,457 @@ async function cargarAuditoria() {
     }
   } catch (e) {
     console.error(e);
+  }
+}
+
+// ==========================================
+// RC3 — PESTAÑA: Certificados (Word y Excel sobre V2)
+// ==========================================
+function renderTabCertificadosV2(data) {
+  const s = data.solicitud;
+  const docsData = currentExpedienteDocsGenData || { prevalidacion: null, documentos: [] };
+  const pre = docsData.prevalidacion;
+  const docs = docsData.documentos || [];
+  const canOp = canOperate();
+
+  let preHtml = '';
+  if (!data.analizado || !pre) {
+    preHtml = `<div class="exp-alert-box"><strong>📄 Análisis requerido</strong><div style="margin-top:4px;font-size:0.9rem">Ejecute primero el análisis documental V2 para extraer los datos contractuales verificados.</div></div>`;
+  } else if (!pre.aptoParaGenerar) {
+    const faltList = (pre.faltantes || []).map(f => `<li><strong>${esc(f.campo)}:</strong> ${esc(f.descripcion)}</li>`).join('');
+    const contList = (pre.contradicciones || []).map(c => `<li><strong>${esc(c.campo)}:</strong> ${esc(c.descripcion)}</li>`).join('');
+    preHtml = `
+      <div class="exp-alert-box">
+        <strong>⛔ Generación documental bloqueada por datos obligatorios incompletos (Fail-Closed)</strong>
+        <div style="margin-top:4px;font-size:0.9rem">RobotSIA no inventa campos contractuales, financieros ni jurídicos. Corrija los siguientes puntos antes de generar el borrador:</div>
+        <ul style="margin:6px 0 0 1.25rem;font-size:0.9rem">${faltList}${contList}</ul>
+      </div>
+    `;
+  } else {
+    const d = pre.datos;
+    preHtml = `
+      <div class="exp-alert-box ok">
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px">
+          <div>
+            <strong>✅ Datos consolidados V2 listos para generación (${d.tipoPersona === 'JURIDICA' ? 'Persona Jurídica' : 'Persona Natural'})</strong>
+            <div style="margin-top:4px;font-size:0.9rem">
+              <strong>Contrato:</strong> ${esc(d.codigoContrato)} · <strong>Contratista:</strong> ${esc(d.contratista)} (${esc(d.identificacionTipo)} ${esc(d.identificacionNumero)}) · <strong>Cuenta:</strong> #${esc(d.numeroPago)}
+              ${d.periodoTexto ? ` · <strong>Periodo:</strong> ${esc(d.periodoTexto)}` : ''}
+            </div>
+          </div>
+          ${canOp ? `<button class="btn btn-primary" onclick="generarBorradorDocumentos(${s.id})">📝 ${docs.length > 0 ? 'Generar Nueva Versión (Word + Excel)' : 'Generar Borrador (Word + Excel)'}</button>` : ''}
+        </div>
+        ${(pre.advertencias || []).length > 0 ? `<div style="margin-top:8px;font-size:0.84rem;color:var(--warning)">⚠️ ${(pre.advertencias || []).map(esc).join(' · ')}</div>` : ''}
+      </div>
+    `;
+  }
+
+  const rowsHtml = docs.length === 0
+    ? '<tr><td colspan="7" class="empty-state">Aún no se han generado borradores de certificados Word ni registros Excel para esta solicitud.</td></tr>'
+    : docs.map(doc => `
+      <tr>
+        <td><strong>v${doc.versionDocumento}</strong></td>
+        <td><span class="badge ${doc.tipoDocumento === 'CERTIFICADO_WORD' ? 'badge-active' : 'badge-pending'}" style="font-size:0.75rem">${doc.tipoDocumento === 'CERTIFICADO_WORD' ? '📝 Word (.docx)' : '📊 Excel (.xlsx)'}</span></td>
+        <td>
+          <strong>${esc(doc.nombreArchivo)}</strong>
+          <div style="font-size:0.78rem;color:var(--text-3)">Plantilla: ${esc(doc.plantillaUsada)} · SHA-256: <code>${esc((doc.hashSha256 || '').slice(0, 14))}…</code></div>
+        </td>
+        <td>
+          <span class="badge ${doc.estado === 'APROBADO' ? 'badge-done' : 'badge-pending'}" style="font-size:0.76rem">${esc(doc.estado)}</span>
+          ${doc.aprobadoPor ? `<div style="font-size:0.78rem;color:var(--success);margin-top:3px">Por ${esc(doc.aprobadoPor)} (${esc(formatBogotaDateTime(doc.fechaAprobacion))})</div>` : ''}
+        </td>
+        <td style="font-size:0.86rem;color:var(--text-2)">${esc(doc.generadoPor)}<div style="font-size:0.78rem;color:var(--text-3)">${esc(formatBogotaDateTime(doc.creadoEn))}</div></td>
+        <td>
+          <div style="display:flex;gap:6px;flex-wrap:wrap">
+            <button class="btn btn-outline" onclick="descargarDocumentoGenerado(${s.id}, ${doc.id}, '${esc(doc.nombreArchivo)}')">⬇️ Descargar</button>
+            ${canOp && doc.estado !== 'APROBADO' ? `<button class="btn btn-approve" onclick="abrirModalAprobarDocGenerado(${s.id}, ${doc.id}, 'v${doc.versionDocumento} - ${esc(doc.nombreArchivo)}')">✅ Aprobar</button>` : ''}
+          </div>
+        </td>
+      </tr>
+    `).join('');
+
+  return `
+    ${preHtml}
+    <div class="section">
+      <div class="section-header"><div class="section-title" style="font-size:1.05rem">📚 Historial de Versiones Generadas (Los documentos aprobados son inmutables)</div></div>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Versión</th><th>Tipo</th><th>Archivo y Trazabilidad</th><th>Estado</th><th>Generado por</th><th>Acciones</th></tr></thead>
+          <tbody>${rowsHtml}</tbody>
+        </table>
+      </div>
+    </div>
+  `;
+}
+
+async function generarBorradorDocumentos(solicitudId) {
+  try {
+    showToast('Generando borrador Word y registro Excel desde datos consolidados V2...', 'info');
+    const res = await apiPostJson(`/api/solicitudes/${solicitudId}/documentos-generados/borrador`, { incluirExcel: true });
+    if (res && res.exito) {
+      showToast(`Borrador v${res.data.versionDocumento} (Word + Excel) generado correctamente`, 'success');
+      await cargarExpedienteView(solicitudId, { silent: true });
+    }
+  } catch (err) {
+    showToast(err.message || 'No se pudo generar el borrador documental', 'error');
+  }
+}
+
+async function descargarDocumentoGenerado(solicitudId, docId, nombreArchivo) {
+  try {
+    const res = await fetch(`/api/solicitudes/${solicitudId}/documentos-generados/${docId}/descargar`, {
+      headers: { 'Authorization': `Bearer ${token}` }
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.error || `HTTP ${res.status}`);
+    }
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = nombreArchivo;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 5000);
+  } catch (err) {
+    showToast(`Error descargando archivo: ${err.message}`, 'error');
+  }
+}
+
+function abrirModalAprobarDocGenerado(solicitudId, docId, label) {
+  const backdrop = document.getElementById('modalBackdrop');
+  const modal = document.getElementById('modalContent');
+  modal.className = 'modal';
+  modal.innerHTML = `
+    <h3>✅ Aprobar Documento Generado (Inmutable)</h3>
+    <p style="font-size:0.92rem;color:var(--text-2);margin-bottom:1rem">
+      Está aprobando <strong>${esc(label)}</strong>. Una vez aprobado, esta versión no podrá modificarse ni sobrescribirse (cualquier cambio requerirá generar una nueva versión).
+    </p>
+    <div class="form-group">
+      <label for="justifAprobarDoc">Justificación de aprobación (mín. 8 caracteres) *</label>
+      <textarea id="justifAprobarDoc" class="form-control" placeholder="Ej. Se verificaron datos contractuales, identificación y número de cuenta contra el expediente V2." required></textarea>
+    </div>
+    <div class="modal-actions">
+      <button class="btn btn-outline" onclick="closeModal()">Cancelar</button>
+      <button class="btn btn-approve" onclick="confirmarAprobarDocGenerado(${solicitudId}, ${docId})">✅ Confirmar Aprobación</button>
+    </div>
+  `;
+  backdrop.classList.add('open');
+}
+
+async function confirmarAprobarDocGenerado(solicitudId, docId) {
+  const justificacion = (document.getElementById('justifAprobarDoc')?.value || '').trim();
+  if (justificacion.length < 8) {
+    showToast('Ingrese una justificación de al menos 8 caracteres', 'warning');
+    return;
+  }
+  try {
+    await apiPostJson(`/api/solicitudes/${solicitudId}/documentos-generados/${docId}/aprobar`, { justificacion });
+    closeModal();
+    showToast('Documento aprobado de forma inmutable y registrado en control Excel', 'success');
+    await cargarExpedienteView(solicitudId, { silent: true });
+  } catch (err) {
+    showToast(err.message, 'error');
+  }
+}
+
+// ==========================================
+// RC3 — PESTAÑA: Borradores de Respuesta y Envío Controlado
+// ==========================================
+function renderTabRespuestas(data) {
+  const s = data.solicitud;
+  const rData = currentExpedienteRespuestasData || { borradores: [], adjuntosAprobadosDisponibles: [] };
+  const borradores = rData.borradores || [];
+  const aprobados = rData.adjuntosAprobadosDisponibles || [];
+  const canOp = canOperate();
+  const smtpOn = Boolean(runtimeConfig?.integraciones?.emailSmtp && !runtimeConfig?.integraciones?.bloqueoMaestro);
+
+  const cardsHtml = borradores.length === 0
+    ? '<div class="empty-state">No hay borradores de respuesta creados todavía. Genere un borrador cuando desee preparar la notificación institucional al solicitante.</div>'
+    : borradores.map(b => `
+      <div class="exp-header" style="margin-bottom:1rem">
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px">
+          <div>
+            <strong>Borrador #${b.id}</strong> · Para: <code>${esc(b.destinatario)}</code>
+            <span class="badge ${b.estado === 'ENVIADO' ? 'badge-done' : b.estado === 'APROBADO' ? 'badge-active' : 'badge-pending'}" style="margin-left:6px;font-size:0.75rem">${esc(b.estado)}</span>
+          </div>
+          <div style="font-size:0.82rem;color:var(--text-3)">Creado por ${esc(b.creadoPor)} (${esc(formatBogotaDateTime(b.creadoEn))})</div>
+        </div>
+        <div class="form-group" style="margin-bottom:8px">
+          <label>Asunto</label>
+          <input type="text" id="respAsunto_${b.id}" class="form-control" value="${esc(b.asunto)}" ${b.estado !== 'BORRADOR' ? 'disabled' : ''}>
+        </div>
+        <div class="form-group" style="margin-bottom:8px">
+          <label>Cuerpo del mensaje</label>
+          <textarea id="respCuerpo_${b.id}" class="form-control" style="min-height:110px" ${b.estado !== 'BORRADOR' ? 'disabled' : ''}>${esc(b.cuerpo)}</textarea>
+        </div>
+        <div style="font-size:0.86rem;color:var(--text-2);margin-bottom:10px">
+          <strong>Adjuntos aprobados vinculados:</strong>
+          ${(b.adjuntos || []).length > 0 ? b.adjuntos.map(a => `<span class="evidence-chip">📎 ${esc(a.nombre)} (v${a.versionDocumento})</span>`).join(' ') : '<em>Ninguno</em>'}
+        </div>
+        ${b.aprobadoPor ? `<div style="font-size:0.84rem;color:var(--success);margin-bottom:6px">✅ Aprobado por <strong>${esc(b.aprobadoPor)}</strong> (${esc(formatBogotaDateTime(b.fechaAprobacion))})</div>` : ''}
+        ${b.fechaEnvio ? `<div style="font-size:0.84rem;color:var(--gov-blue);margin-bottom:6px">📬 Enviado por <strong>${esc(b.enviadoPor)}</strong> (${esc(formatBogotaDateTime(b.fechaEnvio))}) · ID: <code>${esc(b.messageId || '-')}</code></div>` : ''}
+        ${b.errorEnvio ? `<div style="font-size:0.84rem;color:var(--danger);margin-bottom:6px">⚠️ Último resultado de envío: ${esc(b.errorEnvio)}</div>` : ''}
+        ${canOp ? `
+          <div style="display:flex;gap:8px;flex-wrap:wrap">
+            ${b.estado === 'BORRADOR' ? `
+              <button class="btn btn-outline" onclick="guardarEdicionBorradorRespuesta(${s.id}, ${b.id})">💾 Guardar cambios</button>
+              <button class="btn btn-approve" onclick="aprobarBorradorRespuesta(${s.id}, ${b.id})">✅ Aprobar Respuesta</button>
+            ` : ''}
+            ${b.estado === 'APROBADO' ? `
+              <button class="btn btn-primary" onclick="enviarBorradorRespuesta(${s.id}, ${b.id})">📨 Enviar Respuesta Aprobada</button>
+            ` : ''}
+          </div>
+        ` : ''}
+      </div>
+    `).join('');
+
+  return `
+    <div class="exp-alert-box ${smtpOn ? 'ok' : 'disabled'}" style="margin-bottom:1rem">
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px">
+        <div>
+          <strong>${smtpOn ? '🟢 Envío de correo institucional habilitado (con lista blanca)' : '🔒 Envío SMTP deshabilitado por seguridad'}</strong>
+          <div style="font-size:0.88rem;margin-top:3px">
+            Documentos aprobados disponibles para adjuntar: <strong>${aprobados.length}</strong>.
+            ${!smtpOn ? ' Puede redactar y aprobar borradores ahora; el envío real permanecerá bloqueado hasta que el ingeniero habilite SMTP.' : ''}
+          </div>
+        </div>
+        ${canOp ? `<button class="btn btn-primary" onclick="crearBorradorRespuesta(${s.id})">✉️ Generar Borrador de Respuesta</button>` : ''}
+      </div>
+    </div>
+    ${cardsHtml}
+  `;
+}
+
+async function crearBorradorRespuesta(solicitudId) {
+  const s = currentExpedienteData?.solicitud;
+  let destinatario = s?.correo || '';
+  if (!destinatario || !destinatario.includes('@')) {
+    destinatario = window.prompt('Ingrese el correo electrónico del destinatario:', 'piloto@cauca.gov.co') || '';
+    if (!destinatario.trim()) return;
+  }
+  try {
+    await apiPostJson(`/api/solicitudes/${solicitudId}/respuestas/borrador`, { destinatario: destinatario.trim() });
+    showToast('Borrador de respuesta creado correctamente', 'success');
+    await cargarExpedienteView(solicitudId, { silent: true });
+  } catch (err) {
+    showToast(err.message, 'error');
+  }
+}
+
+async function guardarEdicionBorradorRespuesta(solicitudId, draftId) {
+  const asunto = document.getElementById(`respAsunto_${draftId}`)?.value || '';
+  const cuerpo = document.getElementById(`respCuerpo_${draftId}`)?.value || '';
+  try {
+    await apiPutJson(`/api/solicitudes/${solicitudId}/respuestas/${draftId}`, { asunto, cuerpo });
+    showToast('Borrador actualizado', 'success');
+    await cargarExpedienteView(solicitudId, { silent: true });
+  } catch (err) {
+    showToast(err.message, 'error');
+  }
+}
+
+async function aprobarBorradorRespuesta(solicitudId, draftId) {
+  try {
+    await apiPostJson(`/api/solicitudes/${solicitudId}/respuestas/${draftId}/aprobar`, {});
+    showToast('Respuesta aprobada humanamente. Lista para envío autorizado.', 'success');
+    await cargarExpedienteView(solicitudId, { silent: true });
+  } catch (err) {
+    showToast(err.message, 'error');
+  }
+}
+
+async function enviarBorradorRespuesta(solicitudId, draftId) {
+  try {
+    const res = await apiPostJson(`/api/solicitudes/${solicitudId}/respuestas/${draftId}/enviar`, {});
+    if (res && res.exito) {
+      showToast('Respuesta institucional enviada correctamente', 'success');
+    }
+    await cargarExpedienteView(solicitudId, { silent: true });
+  } catch (err) {
+    showToast(err.message || 'Envío bloqueado por configuración de seguridad', 'warning');
+    await cargarExpedienteView(solicitudId, { silent: true });
+  }
+}
+
+// ==========================================
+// RC3 — MODAL CONFIRMACIÓN DE OPERADOR PARA CARGA SIA
+// ==========================================
+function abrirModalConfirmarCargaSia(solicitudId) {
+  const ints = runtimeConfig?.integraciones || {};
+  const modoTexto = ints.bloqueoMaestro
+    ? '🔒 BLOQUEO MAESTRO ACTIVO (el worker detendrá la carga sin conectar a SIA Observa)'
+    : ints.siaDryRun
+      ? '🛡️ MODO DRY_RUN ACTIVO (solo lectura/navegación, cero archivos cargados)'
+      : ints.siaCargaReal
+        ? '⚠️ CARGA REAL HABILITADA EN SIA OBSERVA'
+        : '🔒 CARGA SIA DESHABILITADA (detención segura)';
+
+  const backdrop = document.getElementById('modalBackdrop');
+  const modal = document.getElementById('modalContent');
+  modal.className = 'modal';
+  modal.innerHTML = `
+    <h3>▶️ Confirmar Ejecución de Etapa Carga SIA</h3>
+    <div style="background:var(--bg-3);border:1px solid var(--border);border-radius:10px;padding:12px;margin-bottom:1rem;font-size:0.92rem">
+      <div><strong>Solicitud:</strong> #${solicitudId}</div>
+      <div style="margin-top:4px"><strong>Estado efectivo de SIA Observa:</strong> ${esc(modoTexto)}</div>
+      <div style="margin-top:4px"><strong>Operador confirmante:</strong> ${esc(currentUser?.email || '')}</div>
+    </div>
+    <p style="font-size:0.9rem;color:var(--text-2);margin-bottom:1rem">
+      ¿Confirma ejecutar la etapa de carga SIA con el expediente autorizado?
+    </p>
+    <div class="modal-actions">
+      <button class="btn btn-outline" onclick="closeModal()">Cancelar</button>
+      <button class="btn btn-primary" onclick="closeModal(); reanudarProcesoExpediente(${solicitudId}, 'cargar_sia')">▶️ Confirmar y Ejecutar</button>
+    </div>
+  `;
+  backdrop.classList.add('open');
+}
+
+// ==========================================
+// RC3 — VISTA TÉCNICA: Diagnóstico (Solo Admin e Ingeniero)
+// ==========================================
+async function renderDiagnostico() {
+  const contentArea = document.getElementById('contentArea');
+  if (!canViewDiagnostics()) {
+    contentArea.innerHTML = '<div class="exp-alert-box"><strong>⛔ Acceso restringido</strong><div style="margin-top:4px">Esta sección técnica está reservada para los roles Administrador Técnico e Ingeniero de Soporte.</div></div>';
+    return;
+  }
+  try {
+    const res = await apiGet('/api/diagnostico');
+    const d = res?.data || {};
+    const ints = d.integraciones || {};
+    const warns = ints.configWarnings || [];
+    contentArea.innerHTML = `
+      <div class="section">
+        <div class="section-header">
+          <div class="section-title">🩺 Diagnóstico Técnico del Sistema (Sin exposición de secretos)</div>
+          <button class="btn btn-outline" onclick="renderDiagnostico()">🔄 Actualizar</button>
+        </div>
+        <div class="stats-grid" style="grid-template-columns:repeat(4,1fr)">
+          <div class="stat-card"><div class="stat-label">Entorno</div><div class="stat-value blue" style="font-size:1.5rem">${esc((d.entorno || '-').toUpperCase())}</div></div>
+          <div class="stat-card"><div class="stat-label">Node.js</div><div class="stat-value purple" style="font-size:1.5rem">${esc(d.nodeVersion || '-')}</div></div>
+          <div class="stat-card"><div class="stat-label">Uptime</div><div class="stat-value green" style="font-size:1.5rem">${Math.floor((d.uptimeSeconds || 0) / 60)} min</div></div>
+          <div class="stat-card"><div class="stat-label">OCR Local</div><div class="stat-value blue" style="font-size:1.4rem">${d.ocr?.habilitado ? 'ACTIVO' : 'OFF'}</div></div>
+        </div>
+        <div class="table-wrap" style="margin-bottom:1.25rem">
+          <table>
+            <thead><tr><th>Componente / Integración</th><th>Estado Efectivo</th><th>Detalle de Configuración</th></tr></thead>
+            <tbody>
+              <tr><td><strong>Bloqueo Maestro (Kill-Switch)</strong></td><td>${ints.bloqueoMaestro ? '🔒 ACTIVO' : '🔓 INACTIVO'}</td><td>Prevalece sobre cualquier permiso individual</td></tr>
+              <tr><td><strong>SECOP II</strong></td><td>${ints.secop ? '🟢 Habilitado' : '⚪ Deshabilitado'}</td><td>Operación estrictamente de lectura y descarga</td></tr>
+              <tr><td><strong>SIA Observa</strong></td><td>${ints.siaNavegacion ? '🟢 Navegación ON' : '⚪ OFF'} · Carga real: ${ints.siaCargaReal ? '⚠️ ON' : '🔒 OFF'} · DRY_RUN: ${ints.siaDryRun ? '🛡️ ON' : 'OFF'}</td><td>Con prevención de duplicados y protección de escrituras ambiguas</td></tr>
+              <tr><td><strong>Correo Institucional (IMAP / SMTP)</strong></td><td>IMAP: ${ints.emailImap ? '🟢 ON' : '⚪ OFF'} · SMTP: ${ints.emailSmtp ? '🟢 ON' : '⚪ OFF'}</td><td>Modos: IMAP=${esc(d.correo?.imapAuthMode)} / SMTP=${esc(d.correo?.smtpAuthMode)} · Solo lectura=${d.correo?.imapReadOnly ? 'Sí' : 'No'} · Destinatarios permitidos=${ints.destinatariosPermitidosCount ?? 0}</td></tr>
+              <tr><td><strong>Proxy Inverso HTTPS</strong></td><td>TRUST_PROXY=${d.seguridad?.trustProxy ? 'Activo' : 'Inactivo'}</td><td>CORS=${esc(d.seguridad?.corsOrigin || 'local')}</td></tr>
+            </tbody>
+          </table>
+        </div>
+        ${warns.length > 0 ? `<div class="exp-alert-box"><strong>⚠️ Advertencias de configuración</strong><ul style="margin:6px 0 0 1.25rem">${warns.map(w => `<li>${esc(w)}</li>`).join('')}</ul></div>` : ''}
+      </div>
+    `;
+  } catch (err) {
+    contentArea.innerHTML = `<div class="exp-alert-box"><strong>Error cargando diagnóstico:</strong> ${esc(err.message)}</div>`;
+  }
+}
+
+// ==========================================
+// RC3 — VISTA ADMIN: Gestión de Usuarios y Roles
+// ==========================================
+async function renderUsuarios() {
+  const contentArea = document.getElementById('contentArea');
+  if (!canManageUsers()) {
+    contentArea.innerHTML = '<div class="exp-alert-box"><strong>⛔ Acceso restringido</strong><div style="margin-top:4px">La gestión de usuarios está reservada exclusivamente para el rol Administrador Técnico.</div></div>';
+    return;
+  }
+  try {
+    const res = await apiGet('/api/usuarios');
+    const lista = res?.data || [];
+    contentArea.innerHTML = `
+      <div class="section">
+        <div class="section-header">
+          <div class="section-title">👥 Usuarios y Roles Institucionales (${lista.length})</div>
+          <button class="btn btn-primary" onclick="abrirModalCrearUsuario()">➕ Nuevo Usuario</button>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>ID</th><th>Nombre</th><th>Correo</th><th>Rol</th><th>Estado</th><th>Acciones</th></tr></thead>
+            <tbody>
+              ${lista.map(u => `
+                <tr>
+                  <td>#${u.id}</td>
+                  <td><strong>${esc(u.nombre)}</strong></td>
+                  <td><code>${esc(u.email)}</code></td>
+                  <td><span class="badge badge-active" style="font-size:0.78rem">${esc(getRoleDisplayLabel(u.rol))}</span></td>
+                  <td><span class="badge ${u.activo ? 'badge-done' : 'badge-error'}" style="font-size:0.78rem">${u.activo ? 'Activo' : 'Inactivo'}</span></td>
+                  <td>
+                    <button class="btn btn-outline" onclick="toggleEstadoUsuario(${u.id}, ${u.activo ? 0 : 1})">
+                      ${u.activo ? '🚫 Desactivar' : '✅ Activar'}
+                    </button>
+                  </td>
+                </tr>
+              `).join('')}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    `;
+  } catch (err) {
+    contentArea.innerHTML = `<div class="exp-alert-box"><strong>Error cargando usuarios:</strong> ${esc(err.message)}</div>`;
+  }
+}
+
+function abrirModalCrearUsuario() {
+  const backdrop = document.getElementById('modalBackdrop');
+  const modal = document.getElementById('modalContent');
+  modal.className = 'modal';
+  modal.innerHTML = `
+    <h3>➕ Crear Usuario Institucional</h3>
+    <form onsubmit="event.preventDefault(); crearUsuarioInstitucional();">
+      <div class="form-group"><label>Nombre completo *</label><input type="text" id="nuNombre" class="form-control" required></div>
+      <div class="form-group"><label>Correo institucional *</label><input type="email" id="nuEmail" class="form-control" placeholder="funcionario@cauca.gov.co" required></div>
+      <div class="form-group"><label>Contraseña inicial (mín. 10 caracteres) *</label><input type="password" id="nuPass" class="form-control" minlength="10" required></div>
+      <div class="form-group">
+        <label>Rol institucional *</label>
+        <select id="nuRol" class="form-control">
+          <option value="operador">Operador SIA (gestión de trámites, certificados y respuestas)</option>
+          <option value="ingeniero">Ingeniero de Soporte (diagnóstico técnico, colas y soporte)</option>
+          <option value="admin">Administrador Técnico (control total y gestión de usuarios)</option>
+          <option value="visor">Consulta (solo lectura)</option>
+        </select>
+      </div>
+      <div class="modal-actions">
+        <button type="button" class="btn btn-outline" onclick="closeModal()">Cancelar</button>
+        <button type="submit" class="btn btn-primary">Crear Usuario</button>
+      </div>
+    </form>
+  `;
+  backdrop.classList.add('open');
+}
+
+async function crearUsuarioInstitucional() {
+  const nombre = document.getElementById('nuNombre').value.trim();
+  const email = document.getElementById('nuEmail').value.trim();
+  const password = document.getElementById('nuPass').value;
+  const rol = document.getElementById('nuRol').value;
+  try {
+    await apiPostJson('/api/usuarios', { nombre, email, password, rol });
+    closeModal();
+    showToast(`Usuario ${email} (${getRoleDisplayLabel(rol)}) creado correctamente`, 'success');
+    renderUsuarios();
+  } catch (err) {
+    showToast(err.message, 'error');
+  }
+}
+
+async function toggleEstadoUsuario(userId, nuevoActivo) {
+  try {
+    await apiPatchJson(`/api/usuarios/${userId}`, { activo: Boolean(nuevoActivo) });
+    showToast('Estado de usuario actualizado', 'success');
+    renderUsuarios();
+  } catch (err) {
+    showToast(err.message, 'error');
   }
 }
 
