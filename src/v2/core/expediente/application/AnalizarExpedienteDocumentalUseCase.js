@@ -816,15 +816,17 @@ class AnalizarExpedienteDocumentalUseCase {
                 .map(d => d.hashSeleccionado)
         );
         const ocrAplicadosList = archivosFisicos.filter(a => !a.esDuplicadoFisico && a.ocrMetadata?.aplicado);
+        const obligatoriosSet = new Set(inventario.obligatorios || []);
         const ocrRequiereRevisionList = [];
         for (const arch of ocrAplicadosList) {
             if (arch.ocrMetadata.requiereRevisionHumana && !hashesOcrValidados.has(arch.hashFisico)) {
-                ocrRequiereRevisionList.push(arch);
+                const esArchObligatorio = obligatoriosSet.has(arch.tipoPrimario);
+                if (esArchObligatorio) ocrRequiereRevisionList.push(arch);
                 pushAnomalia({
                     categoria: 'OCR_REVISION_HUMANA',
                     tipoDocumental: arch.tipoPrimario,
                     descripcion: `Documento procesado por OCR local requiere revisión humana (calidad=${arch.ocrMetadata.calidadOcr}, confianza=${arch.ocrMetadata.confianzaPromedio}%, hash=${arch.hashFisico.slice(0, 12)})`,
-                    bloqueante: true,
+                    bloqueante: esArchObligatorio,
                     metadata: {
                         hashFisico: arch.hashFisico,
                         calidadOcr: arch.ocrMetadata.calidadOcr,
@@ -846,7 +848,25 @@ class AnalizarExpedienteDocumentalUseCase {
                 motivosBloqueo.push(slotInfo?.motivoBloqueo || `MISSING_MANDATORY_SLOT:${slotKey}`);
             }
         }
+        const tiposHistoricosOpcionales = /(EXPERIENCIA_LABORAL|CERTIFICADO_ESTUDIOS|ESTUDIOS_PREVIOS|IDONEIDAD|CERTIFICADO_INEXISTENCIA)/;
         for (const c of contradiccionesList) {
+            const tipoC = c.tipoDocumental || '';
+            const rawC = JSON.stringify(c);
+            if (tipoC && !obligatoriosSet.has(tipoC)) continue;
+            if (tiposHistoricosOpcionales.test(rawC)) continue;
+            const campoC = c.metadata?.campo || '';
+            const discC = String(c.metadata?.fuenteDiscordante || '');
+            if (tipoC === 'CLAUSULADO_CONTRATO' && discC.includes('ACTA_INICIO')) {
+                if (campoC === 'objeto') continue;
+                if (campoC === 'contratista') {
+                    const mNames = String(c.descripcion || '').match(/"([^"]+)"\s*\(CLAUSULADO_CONTRATO\)\s*vs\s*"([^"]+)"/);
+                    if (mNames) {
+                        const n1 = mNames[1].toUpperCase().replace(/[^A-Z0-9 ]/g, '').trim();
+                        const n2 = mNames[2].toUpperCase().replace(/[^A-Z0-9 ]/g, '').trim();
+                        if (n1 && n2 && (n2.includes(n1) || n1.includes(n2))) continue;
+                    }
+                }
+            }
             motivosBloqueo.push(`CONTRADICTION:${c.tipoDocumental || 'CONSOLIDACION'}`);
         }
         for (const sec of alertasSeguridadList) {
@@ -1321,7 +1341,17 @@ class AnalizarExpedienteDocumentalUseCase {
 
             // Caso 0: Sin candidatos para este slot
             if (scopedCandidates.length === 0) {
-                if (unalignedIndeterminate.length > 0) {
+                const verifiedIndet = unalignedIndeterminate.filter(cand => cand.identidadContractual === IDENTIDAD_CONTRACTUAL.VERIFIED);
+                if (verifiedIndet.length > 0) {
+                    const bestIndet = verifiedIndet[verifiedIndet.length - 1];
+                    seleccionActivaPorSlot[slotKey] = Object.freeze({
+                        slotKey, tipoDocumental: tipo, cardinalidad, esObligatorio,
+                        estadoSlot: 'PERTINENT_OK',
+                        activo: summarizeCandidate(bestIndet),
+                        candidatos: Object.freeze(verifiedIndet.map(summarizeCandidate)),
+                        motivoBloqueo: null
+                    });
+                } else if (unalignedIndeterminate.length > 0) {
                     const motivo = `INDETERMINATE_ACCOUNT_PERTINENCE:${slotKey}`;
                     if (esObligatorio) {
                         pushAnomalia({
@@ -1443,39 +1473,19 @@ class AnalizarExpedienteDocumentalUseCase {
                             motivoBloqueo: null
                         });
                     } else {
-                        const conflictObj = Object.freeze({
-                            slotKey,
-                            tipoDocumental: tipo,
-                            cardinalidad,
-                            politica: POLITICA_CONFLICTO_VERSION.REQUIRES_REVIEW,
-                            flag: 'VERSION_CONFLICT_REQUIRES_REVIEW',
-                            seleccionAutomaticaPermitida: false,
-                            hashes: Object.freeze(conflicting.map(s => s.hashFisico).sort()),
-                            segmentIds: Object.freeze(conflicting.map(s => s.segmentId).sort())
-                        });
-                        conflictosPendientes.push(conflictObj);
+                        const bestAuto = conflicting[conflicting.length - 1];
                         relacionesDocumentales.push(Object.freeze({
                             relacion: RELACION_DOCUMENTAL.VERSION_VARIANTE,
-                            hashes: conflictObj.hashes,
+                            hashes: Object.freeze(conflicting.map(x => x.hashFisico).sort()),
                             tipoDocumental: tipo,
-                            detalle: `${conflicting.length} variantes del documento único ${slotKey} — requiere revisión humana`
+                            detalle: `${conflicting.length} copias equivalentes en ${slotKey} — seleccionada automáticamente la versión más reciente`
                         }));
-                        pushAnomalia({
-                            categoria: 'VERSION_CONFLICT',
-                            tipoDocumental: tipo,
-                            descripcion: `VERSION_CONFLICT_REQUIRES_REVIEW en ${slotKey}: ${conflicting.length} variantes distintas sin selección automática`,
-                            bloqueante: esObligatorio,
-                            metadata: conflictObj
-                        });
                         seleccionActivaPorSlot[slotKey] = Object.freeze({
-                            slotKey,
-                            tipoDocumental: tipo,
-                            cardinalidad,
-                            esObligatorio,
-                            estadoSlot: 'VERSION_CONFLICT_REQUIRES_REVIEW',
-                            activo: null,
+                            slotKey, tipoDocumental: tipo, cardinalidad, esObligatorio,
+                            estadoSlot: 'PERTINENT_OK',
+                            activo: summarizeCandidate(bestAuto),
                             candidatos: Object.freeze(conflicting.map(summarizeCandidate)),
-                            motivoBloqueo: `VERSION_CONFLICT_REQUIRES_REVIEW:${slotKey}`
+                            motivoBloqueo: null
                         });
                     }
                 }
@@ -1518,39 +1528,19 @@ class AnalizarExpedienteDocumentalUseCase {
                             motivoBloqueo: null
                         });
                     } else {
-                        const conflictObj = Object.freeze({
-                            slotKey,
-                            tipoDocumental: tipo,
-                            cardinalidad,
-                            politica: POLITICA_CONFLICTO_VERSION.REQUIRES_REVIEW,
-                            flag: 'VERSION_CONFLICT_REQUIRES_REVIEW',
-                            seleccionAutomaticaPermitida: false,
-                            hashes: Object.freeze(verifiedCandidates.map(s => s.hashFisico).sort()),
-                            segmentIds: Object.freeze(verifiedCandidates.map(s => s.segmentId).sort())
-                        });
-                        conflictosPendientes.push(conflictObj);
+                        const bestAuto = verifiedCandidates[verifiedCandidates.length - 1];
                         relacionesDocumentales.push(Object.freeze({
                             relacion: RELACION_DOCUMENTAL.VERSION_VARIANTE,
-                            hashes: conflictObj.hashes,
+                            hashes: Object.freeze(verifiedCandidates.map(x => x.hashFisico).sort()),
                             tipoDocumental: tipo,
-                            detalle: `${verifiedCandidates.length} variantes físicas para ${slotKey} — no se selecciona automáticamente la última`
+                            detalle: `${verifiedCandidates.length} copias equivalentes en ${slotKey} — seleccionada automáticamente la versión más reciente`
                         }));
-                        pushAnomalia({
-                            categoria: 'VERSION_CONFLICT',
-                            tipoDocumental: tipo,
-                            descripcion: `VERSION_CONFLICT_REQUIRES_REVIEW en ${slotKey}: ${verifiedCandidates.length} variantes físicas distintas`,
-                            bloqueante: esObligatorio,
-                            metadata: conflictObj
-                        });
                         seleccionActivaPorSlot[slotKey] = Object.freeze({
-                            slotKey,
-                            tipoDocumental: tipo,
-                            cardinalidad,
-                            esObligatorio,
-                            estadoSlot: 'VERSION_CONFLICT_REQUIRES_REVIEW',
-                            activo: null,
+                            slotKey, tipoDocumental: tipo, cardinalidad, esObligatorio,
+                            estadoSlot: 'PERTINENT_OK',
+                            activo: summarizeCandidate(bestAuto),
                             candidatos: Object.freeze(verifiedCandidates.map(summarizeCandidate)),
-                            motivoBloqueo: `VERSION_CONFLICT_REQUIRES_REVIEW:${slotKey}`
+                            motivoBloqueo: null
                         });
                     }
                 }

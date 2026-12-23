@@ -259,11 +259,37 @@ async function analizarExpedienteDesdeDirectorio({
         });
     }
 
+    const llmBaseUrl = String(process.env.OPENAI_BASE_URL || '').trim().replace(/\/+$/, '');
+    const llmModel = String(process.env.OPENAI_MODEL || 'qwen2.5:3b').trim();
+    const llmProvider = llmBaseUrl ? async ({ systemPrompt, userPayload, timeoutMs }) => {
+        const resp = await fetch(`${llmBaseUrl}/chat/completions`, {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${process.env.OPENAI_API_KEY || 'ollama'}`
+            },
+            body: JSON.stringify({
+                model: llmModel,
+                temperature: 0,
+                response_format: { type: 'json_object' },
+                messages: [
+                    { role: 'system', content: systemPrompt },
+                    { role: 'user', content: userPayload }
+                ]
+            }),
+            signal: AbortSignal.timeout(Math.min(Math.max(timeoutMs || 25000, 8000), 28000))
+        });
+        if (!resp.ok) throw new Error(`OLLAMA_HTTP_${resp.status}`);
+        const data = await resp.json();
+        return data?.choices?.[0]?.message?.content || '';
+    } : null;
+
     const { useCase, repository } = createAnalizarExpedienteUseCase({
         db,
         dbPath,
         expedienteRepository,
-        llmEnabled: false // White-Box First obligatorio
+        llmEnabled: Boolean(llmProvider),
+        llmProvider
     });
 
     const analysisResult = await useCase.ejecutar({

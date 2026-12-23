@@ -1,0 +1,83 @@
+services:
+  redis:
+    image: robotsia/redis:7-alpine
+    container_name: robotsia-redis
+    restart: unless-stopped
+    env_file:
+      - .env.preprod
+    command:
+      - /bin/sh
+      - -c
+      - exec redis-server --appendonly yes --requirepass "$$REDIS_PASSWORD" --maxmemory 256mb --maxmemory-policy noeviction
+    volumes:
+      - robotsia21_redis:/data
+    healthcheck:
+      test: ["CMD-SHELL", "REDISCLI_AUTH=\"$${REDIS_PASSWORD}\" redis-cli ping | grep -q PONG"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - robotsia21_net
+
+  app:
+    image: robotsia/app:2.1-rc3
+    container_name: robotsia-app
+    restart: unless-stopped
+    ports:
+      - "0.0.0.0:11019:4000"
+    env_file:
+      - .env.preprod
+    environment:
+      APP_ENV: preprod
+      NODE_ENV: production
+      PORT: "4000"
+      REDIS_HOST: redis
+      REDIS_PORT: "6379"
+      DB_PATH: /storage/auditoria_preprod.db
+      STORAGE_PATH: /storage
+      EXCEL_PATH: /storage/certificados_preprod.xlsx
+    volumes:
+      - robotsia21_storage:/storage
+      - ./templates:/app/templates:ro
+      - robotsia21_downloads:/app/downloads
+    depends_on:
+      redis:
+        condition: service_healthy
+    networks:
+      - robotsia21_net
+
+  workers:
+    image: robotsia/workers:2.1-rc3
+    container_name: robotsia-workers
+    restart: unless-stopped
+    env_file:
+      - .env.preprod
+    environment:
+      APP_ENV: preprod
+      NODE_ENV: production
+      REDIS_HOST: redis
+      REDIS_PORT: "6379"
+      DB_PATH: /storage/auditoria_preprod.db
+      STORAGE_PATH: /storage
+      EXCEL_PATH: /storage/certificados_preprod.xlsx
+    volumes:
+      - robotsia21_storage:/storage
+      - ./templates:/app/templates:ro
+      - robotsia21_downloads:/app/downloads
+      - robotsia21_screenshots:/app/screenshots
+    depends_on:
+      app:
+        condition: service_healthy
+    mem_limit: 2g
+    networks:
+      - robotsia21_net
+
+volumes:
+  robotsia21_storage:
+  robotsia21_downloads:
+  robotsia21_screenshots:
+  robotsia21_redis:
+
+networks:
+  robotsia21_net:
+    driver: bridge

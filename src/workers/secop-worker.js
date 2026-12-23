@@ -71,7 +71,7 @@ async function procesarDescargaSecop(job, deps = {}) {
     // Mantener fallback seguro dentro de downloadsRoot
   }
 
-  const resultado = await descargarFn(contrato, outputDir, { headless: true, readOnly: true });
+  const resultado = await descargarFn(contrato, outputDir, { readOnly: true });
 
   if (resultado.exito) {
     // Encadenar a pdf-validation deteniendo tras el análisis V2 para supervisión/aprobación humana obligatoria

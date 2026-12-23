@@ -312,6 +312,63 @@ const PAGE_CLASSIFICATION_RULES = Object.freeze([
         scope: 'FULL',
         regex: /\b(?:EJERCER\s+LA\s+SUPERVISI[ÓO]N|OBLIGACIONES\s+DEL\s+SUPERVISOR|LEY\s+1474\s+DE\s+2011)\b/i,
         negativeRegex: /\bGC\s*-\s*F\s*0\s*[45]\b|\bCLAUSULADO\s+COMPLEMENTARIO\b|\bOTRO\s*S[ÍI]\b/i
+    },
+
+    // 10b. ACTA_INICIO (formato oficial Gobernacion del Cauca F05-01-GJ, tolerante a OCR FO5)
+    {
+        id: 'CODE_F05_01_GJ_ACTA_INICIO',
+        tipo: CODIGOS.ACTA_INICIO,
+        peso: 75,
+        scope: 'FULL',
+        regex: /\bF[0O]5\s*-\s*01\s*-\s*G[J\)]/i
+    },
+
+    // 11. EXPERIENCIA_LABORAL
+    {
+        id: 'TITLE_EXPERIENCIA_LABORAL',
+        tipo: CODIGOS.EXPERIENCIA_LABORAL,
+        peso: 70,
+        scope: 'FULL',
+        regex: /\b(?:CONSTANCIA|CERTIFICACI[ÓO]N)\s+DE\s+EXPERIENCIA\s+LABORAL|EXPERIENCIA\s+LABORAL\s+O\s+PROFESIONAL|EL\s+CONTRATO\s+SE\s+EJECUT[ÓO]\s+SATISFACTORIAMENTE|CERTIFICA\s+A\s+QUIEN\s+PUEDA\s+INTERESAR\b/i,
+        negativeRegex: /\bCERTIFICACI[ÓO]N\s+DE\s+IDONEIDAD\b/i
+    },
+
+    // 12. CERTIFICADO_INEXISTENCIA (excluye solicitud)
+    {
+        id: 'TITLE_CERTIFICADO_INEXISTENCIA',
+        tipo: CODIGOS.CERTIFICADO_INEXISTENCIA,
+        peso: 75,
+        scope: 'FULL',
+        regex: /\b(?:CERTIFICAD[OA]|CONSTANCIA)\s+DE\s+(?:INSUFICIENCIA\s+O\s+)?INEXISTENCIA|INSUFICIENCIA\s+O\s+INEXISTENCIA\s+DE\s+PERSONAL|INEXISTENCIA\s+O\s+INSUFICIENCIA\s+DE\s+PERSONAL\b/i,
+        negativeRegex: /\bSOLICITUD\s+(?:DE\s+)?INEXISTENCIA\b/i
+    },
+
+    // 13. IDONEIDAD
+    {
+        id: 'TITLE_CERTIFICACION_IDONEIDAD',
+        tipo: CODIGOS.IDONEIDAD,
+        peso: 75,
+        scope: 'FULL',
+        regex: /\bCERTIFICACI[ÓO]N\s+DE\s+IDONEIDAD|IDONEIDAD\s+Y\s+EXPERIENCIA\s+DEL\s+CONTRATISTA|ART[ÍI]CULO\s+2\.2\.1\.2\.1\.4\.9\b/i
+    },
+
+    // 14. CERTIFICADO_ESTUDIOS
+    {
+        id: 'TITLE_CERTIFICADO_ESTUDIOS',
+        tipo: CODIGOS.CERTIFICADO_ESTUDIOS,
+        peso: 70,
+        scope: 'FULL',
+        regex: /\b(?:CONSTANCIA|CERTIFICAD[OA])\s+DE\s+ESTUDIOS\b|\bACTA\s+DE\s+GRADO\b|\bDIPLOMA\s+DE\s+GRADO\b/i
+    },
+
+    // 15. ESTUDIOS_PREVIOS
+    {
+        id: 'TITLE_ESTUDIOS_PREVIOS',
+        tipo: CODIGOS.ESTUDIOS_PREVIOS,
+        peso: 75,
+        scope: 'HEADER',
+        regex: /\bESTUDIOS?\s+(?:Y\s+DOCUMENTOS?\s+)?PREVIOS?\b/i,
+        negativeRegex: /\bCLAUSULADO\s+COMPLEMENTARIO\b|\bACTA\s+DE\s+INICIO\b/i
     }
 ]);
 
@@ -405,7 +462,7 @@ async function extractPagesFromPdfBuffer(pdfBuffer, pdfParseFn = null) {
     if (pages.length === 0 && typeof parsed.text === 'string') {
         pages.push({
             pageNumber: 1,
-            text: parsed.text
+            text: String(parsed.text || '').replace(/(\b\d{2,6}-20\d{2})(\d{2}\/\d{2}\/20\d{2})/g, '$1 $2')
         });
     }
 

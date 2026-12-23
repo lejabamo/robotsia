@@ -386,7 +386,7 @@ async function leerCorreosImap({ query = 'UNSEEN', maxResults = 10 }) {
     host: imapHost,
     port: imapPort,
     tls: imapTls,
-    tlsOptions: { rejectUnauthorized: process.env.IMAP_REJECT_UNAUTHORIZED === 'false' ? false : true },
+    tlsOptions: { servername: String(process.env.IMAP_HOST || '').trim(), rejectUnauthorized: process.env.IMAP_REJECT_UNAUTHORIZED === 'false' ? false : true },
     authTimeout: parseInt(process.env.IMAP_AUTH_TIMEOUT_MS || '30000', 10)
   };
 
@@ -413,6 +413,8 @@ async function leerCorreosImap({ query = 'UNSEEN', maxResults = 10 }) {
     const subjectFilter = String(process.env.IMAP_SUBJECT_FILTER || '').trim();
     if (fromFilter) searchCriteria.push(['FROM', fromFilter]);
     if (subjectFilter) searchCriteria.push(['SUBJECT', subjectFilter]);
+    const sinceDays = parseInt(process.env.IMAP_SINCE_DAYS || '7', 10);
+    if (sinceDays > 0) searchCriteria.push(['SINCE', new Date(Date.now() - sinceDays * 86400000)]);
 
     const fetchOptions = {
       bodies: [''],
@@ -424,10 +426,9 @@ async function leerCorreosImap({ query = 'UNSEEN', maxResults = 10 }) {
     log.info(`${messages.length} correo(s) encontrados en IMAP (${imapHost}/${mailbox}, readOnly=${readOnly})`);
 
     const correos = [];
-    const limit = Math.min(messages.length, maxResults);
+    const recentMessages = messages.slice(-maxResults).reverse();
 
-    for (let i = 0; i < limit; i++) {
-      const msg = messages[i];
+    for (const msg of recentMessages) {
       const all = msg.parts.find(part => part.which === '');
       const parsed = await simpleParser(all.body);
 
@@ -482,7 +483,7 @@ async function marcarComoLeido(messageId) {
       host: imapHost,
       port: parseInt(process.env.IMAP_PORT || '993', 10),
       tls: process.env.IMAP_TLS !== 'false',
-      tlsOptions: { rejectUnauthorized: process.env.IMAP_REJECT_UNAUTHORIZED === 'false' ? false : true },
+      tlsOptions: { servername: String(process.env.IMAP_HOST || '').trim(), rejectUnauthorized: process.env.IMAP_REJECT_UNAUTHORIZED === 'false' ? false : true },
       authTimeout: parseInt(process.env.IMAP_AUTH_TIMEOUT_MS || '30000', 10)
     }
   };
@@ -527,7 +528,7 @@ async function verificarConectividadCorreo({ tipo = 'imap' } = {}) {
       host,
       port: parseInt(process.env.IMAP_PORT || '993', 10),
       tls: process.env.IMAP_TLS !== 'false',
-      tlsOptions: { rejectUnauthorized: process.env.IMAP_REJECT_UNAUTHORIZED === 'false' ? false : true },
+      tlsOptions: { servername: String(process.env.IMAP_HOST || '').trim(), rejectUnauthorized: process.env.IMAP_REJECT_UNAUTHORIZED === 'false' ? false : true },
       authTimeout: parseInt(process.env.IMAP_AUTH_TIMEOUT_MS || '15000', 10)
     };
     if (authMode === 'oauth2_xoauth2') {

@@ -1298,13 +1298,14 @@ function renderTabConflictosYSlots(data) {
                 : (sl.estadoSlot === 'VERSION_CONFLICT_REQUIRES_REVIEW' || sl.estadoSlot === 'MISSING' || sl.estadoSlot === 'UNVERIFIED_CONTRACT_IDENTITY')
                   ? (sl.esObligatorio ? 'badge-error' : 'badge-pending')
                   : 'badge-active';
-              const activoHtml = sl.activo
-                ? `<strong>${esc(sl.activo.nombreArchivo)}</strong>
-                   <div style="font-size:0.8rem;color:var(--text-3)">Hash ${esc(sl.activo.hashFisico.slice(0, 12))}… · Pág. ${esc((sl.activo.paginasDetectadas || []).join(', ') || '-')}</div>
+              const docVista = sl.activo || (Array.isArray(sl.candidatos) && sl.candidatos.length > 0 ? sl.candidatos[0] : null);
+              const activoHtml = docVista
+                ? `<strong>${esc(docVista.nombreArchivo)}</strong>
+                   <div style="font-size:0.8rem;color:var(--text-3)">Hash ${esc(docVista.hashFisico.slice(0, 12))}… · Pág. ${esc((docVista.paginasDetectadas || []).join(', ') || '-')}${!sl.activo ? ' · (Detectado pendiente de verificación)' : ''}</div>
                    ${sl.resolucionHumana ? `<div style="font-size:0.8rem;color:var(--success);font-weight:700">⚖️ Resuelto por ${esc(sl.resolucionHumana.responsable)}: "${esc(sl.resolucionHumana.motivo)}"</div>` : ''}`
                 : `<span style="color:var(--text-3);font-style:italic">${esc(sl.motivoBloqueo || 'Sin documento asignado')}</span>`;
-              const actionHtml = sl.activo
-                ? `<button class="btn btn-outline" onclick="verPdfSeguro(${s.id}, '${esc(sl.activo.hashFisico)}', '${esc(sl.activo.nombreArchivo)}')">👁️ Ver PDF</button>`
+              const actionHtml = docVista
+                ? `<button class="btn btn-outline" onclick="verPdfSeguro(${s.id}, '${esc(docVista.hashFisico)}', '${esc(docVista.nombreArchivo)}')">👁️ Ver PDF</button>`
                 : (sl.estadoSlot === 'VERSION_CONFLICT_REQUIRES_REVIEW' ? '<span style="font-size:0.82rem;color:var(--cauca-orange-dark);font-weight:700">Resolver arriba ⬆️</span>' : '—');
               return `
                 <tr>

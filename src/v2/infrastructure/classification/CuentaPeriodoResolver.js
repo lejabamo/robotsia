@@ -152,7 +152,12 @@ function extractContractCodesFromPages(safePages) {
         }
 
         // 2. Tabla cabecera GC-F05 / GC-F04 donde "No. DE CONTRATO" precede al valor en la fila siguiente
-        const tableHeaderRe = /\bNO\.?\s*DE\s+CONTRATO\b[\s\S]{0,120}?\b(\d{2,6}\s*-\s*20\d{2})\b/gi;
+        const tableHeaderRe = /NO\.?\s*DE\s+CONTRATO\b[\s\S]{0,140}?(\d{2,6}\s*-\s*20\d{2})/gi;
+        // 2b. Formato tabla OCR donde el código aparece justo antes de "CONTRATO" (ej. "4940-2026 CONTRATO")
+        const beforeContratoRe = /\b(\d{2,6}\s*-\s*20\d{2})\s+CONTRATO\b/gi;
+        while ((m = beforeContratoRe.exec(text)) !== null) {
+            register(m[1], 'CONTRACT_BEFORE_LABEL_OCR', page.pageNumber, m[0]);
+        }
         while ((m = tableHeaderRe.exec(text)) !== null) {
             register(m[1], 'CONTRACT_TABLE_HEADER_PATTERN', page.pageNumber, m[0]);
         }

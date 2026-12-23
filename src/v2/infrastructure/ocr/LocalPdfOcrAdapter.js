@@ -56,7 +56,12 @@ function detectPagesNeedingOcr(nativePages = [], { minNativeCharsPerPage = 40 } 
     const pageNumber = typeof p === 'object' && typeof p.pageNumber === 'number' ? p.pageNumber : i + 1;
     const text = typeof p === 'string' ? p : (p?.text || '');
     const clean = text.replace(/\s+/g, ' ').trim();
-    if (clean.length < minNativeCharsPerPage) {
+    const weirdChars = (clean.match(/[^\u0020-\u007E\u00A0-\u00FF\u2010-\u2026\u20AC°ºª]/g) || []).length;
+    const isGarbledFont = clean.length >= 40 && (
+      (weirdChars / clean.length) >= 0.03 ||
+      (clean.length >= 120 && !/\b(?:de|del|la|el|en|por|con|para|que|contrato|informe|cauca|pago|fecha|valor|nombre)\b/i.test(clean))
+    );
+    if (clean.length < minNativeCharsPerPage || isGarbledFont) {
       paginasSinTexto.push(pageNumber);
     }
   }

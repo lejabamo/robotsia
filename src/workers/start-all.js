@@ -6,7 +6,7 @@
  * del agente SIA Observa de forma autónoma.
  */
 
-const { Worker } = require('bullmq');
+const { Worker, UnrecoverableError } = require('bullmq');
 const { getRedisConnection } = require('../config/redis');
 const { initDatabase, solicitudes, auditoria } = require('../config/database');
 const { transicionar, emitirEvento, initQueues } = require('../queues/queue-manager');
@@ -56,7 +56,12 @@ function crearWorker(queueName, processor, concurrency = 1) {
         );
       }
 
-      throw error; // BullMQ manejará reintentos
+      if (queueName === "secop-download" &&
+        /SECOP_HTTP_403|SECOP_MFA_OR_CAPTCHA_REQUIRED|SECOP_AUTH_FAILED|SECOP_CREDENTIALS_MISSING/.test(error.message)) {
+      throw new UnrecoverableError(error.message);
+    }
+
+    throw error; // BullMQ manejará reintentos
     }
   }, {
     connection,
@@ -75,7 +80,9 @@ function crearWorker(queueName, processor, concurrency = 1) {
     emitirEvento('worker:failed', { queue: queueName, jobId: job?.id, error: err.message });
 
     // Si se agotaron los reintentos, marcar solicitud como error
-    if (job?.data?.solicitudId && job.attemptsMade >= 2) {
+    if (job?.data?.solicitudId &&
+      (job.attemptsMade >= (job.opts.attempts || 1) ||
+       (queueName === "secop-download" && err.name === "UnrecoverableError"))) {
       solicitudes.setError(job.data.solicitudId, `[${queueName}] ${err.message}`);
     }
   });
