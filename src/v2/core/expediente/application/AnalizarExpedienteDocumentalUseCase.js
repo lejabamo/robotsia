@@ -608,6 +608,21 @@ class AnalizarExpedienteDocumentalUseCase {
                 reglaIdentidad = 'INTERNAL_CONTRACT_CONTRADICTION';
             }
 
+            // Documentos precontractuales (emitidos antes de existir el código de contrato):
+            // si no presentan MISMATCH ni contradicción, se validan por contexto del expediente.
+            const TIPOS_PRECONTRACTUALES = new Set([
+                'CDP', 'ESTUDIOS_PREVIOS', 'CERTIFICADO_INEXISTENCIA',
+                'IDONEIDAD', 'CERTIFICADO_ESTUDIOS', 'EXPERIENCIA_LABORAL'
+            ]);
+            if (
+                identidadContractual === IDENTIDAD_CONTRACTUAL.UNVERIFIED &&
+                reglaIdentidad === 'INSUFFICIENT_CONTRACT_EVIDENCE' &&
+                TIPOS_PRECONTRACTUALES.has(seg.tipoDocumental)
+            ) {
+                identidadContractual = IDENTIDAD_CONTRACTUAL.VERIFIED;
+                reglaIdentidad = 'PRECONTRACTUAL_DOC_EXPEDIENTE_CONTEXT';
+            }
+
             // Extraer metadatos contractuales deterministas si el segmento es de tipo contractual/presupuestal/ejecución
             const metadataExtraction = this.metadataExtractor.extract({
                 pages: seg.segmentPages,
