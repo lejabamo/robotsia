@@ -46,6 +46,37 @@ function guardarUnicoPath(outputDir, nombreArchivo) {
   return destino;
 }
 
+const { execFileSync } = require('child_process');
+const os = require('os');
+
+function extraerPdfsDeArchivoComprimido(archivePath, outputDir, codigoContrato) {
+  const extraidos = [];
+  const tmpExtractDir = fs.mkdtempSync(path.join(os.tmpdir(), 'secop_rar_'));
+  try {
+    execFileSync('unar', ['-q', '-f', '-o', tmpExtractDir, archivePath], { timeout: 120000 });
+    const walk = (dir) => {
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) {
+          if (entry.name !== '__MACOSX') walk(full);
+          continue;
+        }
+        if (entry.name.startsWith('._') || !entry.name.toLowerCase().endsWith('.pdf')) continue;
+        const norm = entry.name.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase();
+        const match = FILTROS_DOC_CONTRACTUALES_ZIP.find(f => f.regex.test(norm));
+        const clave = match ? match.clave : 'DOC';
+        const destino = guardarUnicoPath(outputDir, `${codigoContrato}_S5_${clave}_${entry.name}`);
+        fs.copyFileSync(full, destino);
+        extraidos.push({ clave, nombre: path.basename(destino), tamano_bytes: fs.statSync(destino).size });
+      }
+    };
+    walk(tmpExtractDir);
+  } finally {
+    try { fs.rmSync(tmpExtractDir, { recursive: true, force: true }); } catch (_e) {}
+  }
+  return extraidos;
+}
+
 function extraerPdfsRequeridosDeZip(zipPath, outputDir, codigoContrato) {
   const extraidos = [];
   const zip = new PizZip(fs.readFileSync(zipPath));
@@ -481,7 +512,7 @@ async function descargarDocumentosSecop(codigoContrato, outputDir, options = {})
               const esZipContractual = /documentos?\s+(?:contractuales|del\s+proceso|precontractuales)|\.zip$/i.test(normText);
               const filtroS5 = FILTROS_DOC_CONTRACTUALES_ZIP.find(f => f.regex.test(normText));
               const esClausulado = /clausulado/i.test(normText);
-              const esArchivoS5 = /\.(?:pdf|zip)$/i.test(normText) || /download/i.test(elIdS5);
+              const esArchivoS5 = /\.(?:pdf|zip|rar|7z)$/i.test(normText) || /download/i.test(elIdS5);
               if (!esZipContractual && !esClausulado && !filtroS5 && !esArchivoS5) continue;
               if (vistosS5.has(normText.toUpperCase())) continue;
               vistosS5.add(normText.toUpperCase());
@@ -495,7 +526,20 @@ async function descargarDocumentosSecop(codigoContrato, outputDir, options = {})
               const dl = await dlPromise;
               const suggested = dl.suggestedFilename() || rawText;
 
-              if (suggested.toLowerCase().endsWith('.zip') || esZipContractual) {
+              if (/\.(?:rar|7z)$/i.test(suggested) || /\.(?:rar|7z)$/i.test(normText)) {
+                const tmpArch = guardarUnicoPath(outputDir, `_tmp_${codigoContrato}_${suggested}`);
+                await dl.saveAs(tmpArch);
+                try {
+                  const extraidos = extraerPdfsDeArchivoComprimido(tmpArch, outputDir, codigoContrato);
+                  log.info(`Sección 5 RAR/7z "${suggested}": ${extraidos.length} PDF(s) extraídos.`);
+                  for (const item of extraidos) {
+                    documentosDescargados++;
+                    resultadosDescarga.push({ indice: `S5-${item.clave}`, nombre: item.nombre, tamano_bytes: item.tamano_bytes, exito: true, error: null });
+                  }
+                } finally {
+                  try { fs.unlinkSync(tmpArch); } catch (_e) {}
+                }
+              } else if (suggested.toLowerCase().endsWith('.zip') || esZipContractual) {
                 const tmpZip = guardarUnicoPath(outputDir, `_tmp_${codigoContrato}_${suggested}`);
                 await dl.saveAs(tmpZip);
                 try {
