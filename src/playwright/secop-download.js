@@ -57,13 +57,13 @@ function extraerPdfsRequeridosDeZip(zipPath, outputDir, codigoContrato) {
 
     const normalizado = baseName.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase();
     const match = FILTROS_DOC_CONTRACTUALES_ZIP.find(f => f.regex.test(normalizado));
-    if (!match) continue;
+    const claveZip = match ? match.clave : 'DOC';
 
-    const destino = guardarUnicoPath(outputDir, `${codigoContrato}_S5_${match.clave}_${baseName}`);
+    const destino = guardarUnicoPath(outputDir, `${codigoContrato}_S5_${claveZip}_${baseName}`);
     const buffer = entry.asNodeBuffer();
     fs.writeFileSync(destino, buffer);
     extraidos.push({
-      clave: match.clave,
+      clave: claveZip,
       nombre: path.basename(destino),
       tamano_bytes: buffer.length
     });
@@ -475,10 +475,14 @@ async function descargarDocumentosSecop(codigoContrato, outputDir, options = {})
               ).replace(/\s+/g, ' ').trim();
               if (!rawText || /^\(?detalle\)?$/i.test(rawText)) continue;
               const normText = rawText.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
-              const esZipContractual = /documentos?\s+contractuales|precontractuales|\.zip$/i.test(normText);
+              const elIdS5 = (await link.getAttribute('id').catch(() => '')) || '';
+              if (elIdS5.startsWith('lnkDownloadExecutionDocument_')) continue;
+              if (/^(?:detalle|ver|eliminar|borrar|agregar|cargar|subir|volver|cancelar|cerrar|imprimir|guardar|buscar|siguiente|anterior)$/i.test(normText)) continue;
+              const esZipContractual = /documentos?\s+(?:contractuales|del\s+proceso|precontractuales)|\.zip$/i.test(normText);
               const filtroS5 = FILTROS_DOC_CONTRACTUALES_ZIP.find(f => f.regex.test(normText));
               const esClausulado = /clausulado/i.test(normText);
-              if (!esZipContractual && !esClausulado && !filtroS5) continue;
+              const esArchivoS5 = /\.(?:pdf|zip)$/i.test(normText) || /download/i.test(elIdS5);
+              if (!esZipContractual && !esClausulado && !filtroS5 && !esArchivoS5) continue;
               if (vistosS5.has(normText.toUpperCase())) continue;
               vistosS5.add(normText.toUpperCase());
               descargadosS5++;

@@ -20,7 +20,7 @@ services:
       - robotsia21_net
 
   app:
-    image: robotsia/app:2.1-expediente-completo
+    image: robotsia/app:2.1-expediente-v2
     container_name: robotsia-app
     restart: unless-stopped
     ports:

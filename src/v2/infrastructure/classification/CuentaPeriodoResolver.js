@@ -158,6 +158,15 @@ function extractContractCodesFromPages(safePages) {
         while ((m = beforeContratoRe.exec(text)) !== null) {
             register(m[1], 'CONTRACT_BEFORE_LABEL_OCR', page.pageNumber, m[0]);
         }
+        // 2c. Formato OCR donde "No. DE 4968-2026" o tabla "NÚMERODE | NÚMERO ..." separa la palabra CONTRATO
+        const ocrNoDeRe = /\b(?:NO\.?|N[°º]\.?|N[ÚU]MERO)\s*DE\s+(\d{2,6}\s*-\s*20\d{2})\b/gi;
+        while ((m = ocrNoDeRe.exec(text)) !== null) {
+            register(m[1], 'CONTRACT_NO_DE_OCR', page.pageNumber, m[0]);
+        }
+        const ocrNumeroDeTableRe = /\bN[ÚU]MERO\s*DE\b[\s\S]{0,180}?\b(\d{2,6}\s*-\s*20\d{2})\b/gi;
+        while ((m = ocrNumeroDeTableRe.exec(text)) !== null) {
+            register(m[1], 'CONTRACT_NUMERO_DE_TABLE_OCR', page.pageNumber, m[0]);
+        }
         while ((m = tableHeaderRe.exec(text)) !== null) {
             register(m[1], 'CONTRACT_TABLE_HEADER_PATTERN', page.pageNumber, m[0]);
         }
@@ -315,7 +324,7 @@ function extractExplicitAccountNumbers(safePages) {
         const text = page.safeText;
         if (!text) continue;
 
-        const multiCuentaRe = /\bCUENTAS?\s+(?:DE\s+COBRO\s+)?(?:NO\.?|N[°º]\.?|#)?\s*0?(\d{1,2})\s*(?:Y|&|,)\s*0?(\d{1,2})\b/gi;
+        const multiCuentaRe = /\b(?:CUENTAS?|PAGOS?|CUOTAS?)\s+(?:DE\s+COBRO\s+)?(?:NO\.?|N[°º]\.?|#)?\s*0?(\d{1,2})\s*(?:Y|&|,)\s*0?(\d{1,2})\b/gi;
         let mm;
         while ((mm = multiCuentaRe.exec(text)) !== null) {
             const win = text.slice(Math.max(0, mm.index - 25), Math.min(text.length, mm.index + mm[0].length + 25));
