@@ -21,7 +21,7 @@ const PizZip = require('pizzip');
 
 const FILTROS_DOC_CONTRACTUALES_ZIP = [
   { clave: 'CDP', regex: /\bCDP\b|DISPONIBILIDAD\s+PRESUPUESTAL/i },
-  { clave: 'CONSTANCIA_ESTUDIOS', regex: /(?:CONSTANCIA|CERTIFICADO)\s+DE\s+ESTUDIOS?|DIPLOMA|ACTA\s+DE\s+GRADO|TITULO\s+PROFESIONAL/i },
+  { clave: 'CONSTANCIA_ESTUDIOS', regex: /(?:CONSTANCIA|CERTIFICADO)\s+(?:DE\s+)?ESTUDIOS?|DIPLOMA|ACTA\s+DE\s+GRADO|TITULO\s+PROFESIONAL/i },
   { clave: 'EXPERIENCIA_LABORAL', regex: /EXPERIENCIA\s+LABORAL|HOJA\s+DE\s+VIDA|CERTIFICACION(?:ES)?\s+LABORAL/i },
   { clave: 'CERTIFICADO_INEXISTENCIA', regex: /^(?!.*SOLICITUD).*INEXISTENCIA/i },
   { clave: 'ESTUDIOS_PREVIOS', regex: /ESTUDIOS?\s+PREVIOS?/i },
@@ -64,7 +64,8 @@ function extraerPdfsDeArchivoComprimido(archivePath, outputDir, codigoContrato) 
         if (entry.name.startsWith('._') || !entry.name.toLowerCase().endsWith('.pdf')) continue;
         const norm = entry.name.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase();
         const match = FILTROS_DOC_CONTRACTUALES_ZIP.find(f => f.regex.test(norm));
-        const clave = match ? match.clave : 'DOC';
+        if (!match) continue;
+        const clave = match.clave;
         const destino = guardarUnicoPath(outputDir, `${codigoContrato}_S5_${clave}_${entry.name}`);
         fs.copyFileSync(full, destino);
         extraidos.push({ clave, nombre: path.basename(destino), tamano_bytes: fs.statSync(destino).size });
@@ -88,7 +89,8 @@ function extraerPdfsRequeridosDeZip(zipPath, outputDir, codigoContrato) {
 
     const normalizado = baseName.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase();
     const match = FILTROS_DOC_CONTRACTUALES_ZIP.find(f => f.regex.test(normalizado));
-    const claveZip = match ? match.clave : 'DOC';
+    if (!match) continue;
+    const claveZip = match.clave;
 
     const destino = guardarUnicoPath(outputDir, `${codigoContrato}_S5_${claveZip}_${baseName}`);
     const buffer = entry.asNodeBuffer();

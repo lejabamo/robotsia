@@ -163,7 +163,7 @@ function extractContractCodesFromPages(safePages) {
         while ((m = ocrNoDeRe.exec(text)) !== null) {
             register(m[1], 'CONTRACT_NO_DE_OCR', page.pageNumber, m[0]);
         }
-        const ocrNumeroDeTableRe = /\bN[ÚU]MERO\s*DE\b[\s\S]{0,180}?\b(\d{2,6}\s*-\s*20\d{2})\b/gi;
+        const ocrNumeroDeTableRe = /\bN[ÚU]MERO\s*DE\b[\s\S]{0,600}?\b(\d{2,6}\s*-\s*20\d{2})\b/gi;
         while ((m = ocrNumeroDeTableRe.exec(text)) !== null) {
             register(m[1], 'CONTRACT_NUMERO_DE_TABLE_OCR', page.pageNumber, m[0]);
         }
