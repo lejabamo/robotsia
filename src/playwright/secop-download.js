@@ -184,7 +184,7 @@ async function descargarDocumentosSecop(codigoContrato, outputDir, options = {})
 
   page.setDefaultTimeout(timeout);
 
-  const archivosDescargados = {};
+  const archivosDescargados = [];
 
   try {
     // ============================
@@ -849,14 +849,22 @@ async function descargarDocumentosSecop(codigoContrato, outputDir, options = {})
                 if (savedPath && fs.existsSync(savedPath)) {
                   const sz = fs.statSync(savedPath).size;
                   if (sz > 500) {
-                    archivosDescargados.push({
-                      nombre: path.basename(savedPath),
-                      ruta: savedPath,
-                      tamano: sz,
-                      seccion: 'PLAN_DE_PAGOS'
-                    });
-                    descargadosPago++;
+                    const pdfHeader = fs.readFileSync(savedPath).subarray(0, 5).toString();
+
+                    if (pdfHeader === "%PDF-") {
+                      archivosDescargados.push({
+                        nombre: path.basename(savedPath),
+                        ruta: savedPath,
+                        tamano: sz,
+                        seccion: "PLAN_DE_PAGOS"
+                      });
+                      descargadosPago++;
+                      documentosDescargados++;
                     log.info(`Plan de Pagos (Pago #${pIdx + 1}) descargado: ${path.basename(savedPath)} (${sz} bytes)`);
+                    } else {
+                      log.warn("Plan de Pagos: archivo sin firma PDF valida");
+                    }
+                    
                   }
                 } else {
                   log.warn(`Plan de Pagos (Pago #${pIdx + 1}) enlace[${j}] no produjo PDF tras 3 vías.`);

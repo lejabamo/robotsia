@@ -1528,19 +1528,43 @@ class AnalizarExpedienteDocumentalUseCase {
                             motivoBloqueo: null
                         });
                     } else {
-                        const bestAuto = verifiedCandidates[verifiedCandidates.length - 1];
+                        const conflictObj = Object.freeze({
+                            slotKey,
+                            tipoDocumental: tipo,
+                            cardinalidad,
+                            politica: POLITICA_CONFLICTO_VERSION.REQUIRES_REVIEW,
+                            flag: "VERSION_CONFLICT_REQUIRES_REVIEW",
+                            seleccionAutomaticaPermitida: false,
+                            hashes: Object.freeze(verifiedCandidates.map(s => s.hashFisico).sort()),
+                            segmentIds: Object.freeze(verifiedCandidates.map(s => s.segmentId).sort())
+                        });
+
+                        conflictosPendientes.push(conflictObj);
+
                         relacionesDocumentales.push(Object.freeze({
                             relacion: RELACION_DOCUMENTAL.VERSION_VARIANTE,
-                            hashes: Object.freeze(verifiedCandidates.map(x => x.hashFisico).sort()),
+                            hashes: conflictObj.hashes,
                             tipoDocumental: tipo,
-                            detalle: `${verifiedCandidates.length} copias equivalentes en ${slotKey} — seleccionada automáticamente la versión más reciente`
+                            detalle: `Versiones alternativas pendientes de revision humana en ${slotKey}`
                         }));
+
+                        pushAnomalia({
+                            categoria: "VERSION_CONFLICT",
+                            tipoDocumental: tipo,
+                            descripcion: `VERSION_CONFLICT_REQUIRES_REVIEW en ${slotKey}`,
+                            bloqueante: esObligatorio,
+                            metadata: conflictObj
+                        });
+
                         seleccionActivaPorSlot[slotKey] = Object.freeze({
-                            slotKey, tipoDocumental: tipo, cardinalidad, esObligatorio,
-                            estadoSlot: 'PERTINENT_OK',
-                            activo: summarizeCandidate(bestAuto),
+                            slotKey,
+                            tipoDocumental: tipo,
+                            cardinalidad,
+                            esObligatorio,
+                            estadoSlot: "VERSION_CONFLICT_REQUIRES_REVIEW",
+                            activo: null,
                             candidatos: Object.freeze(verifiedCandidates.map(summarizeCandidate)),
-                            motivoBloqueo: null
+                            motivoBloqueo: `VERSION_CONFLICT_REQUIRES_REVIEW:${slotKey}`
                         });
                     }
                 }
