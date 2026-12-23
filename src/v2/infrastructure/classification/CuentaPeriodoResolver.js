@@ -315,6 +315,19 @@ function extractExplicitAccountNumbers(safePages) {
         const text = page.safeText;
         if (!text) continue;
 
+        const multiCuentaRe = /\bCUENTAS?\s+(?:DE\s+COBRO\s+)?(?:NO\.?|N[°º]\.?|#)?\s*0?(\d{1,2})\s*(?:Y|&|,)\s*0?(\d{1,2})\b/gi;
+        let mm;
+        while ((mm = multiCuentaRe.exec(text)) !== null) {
+            const win = text.slice(Math.max(0, mm.index - 25), Math.min(text.length, mm.index + mm[0].length + 25));
+            if (falseContextRe.test(win)) continue;
+            for (const rawNum of [mm[1], mm[2]]) {
+                const num = parseInt(rawNum, 10);
+                if (num >= 1 && num <= 36 && !matches.has(num)) {
+                    matches.set(num, { numeroCuenta: num, regla: 'EXPLICIT_CUENTA_CONSOLIDADA', pagina: page.pageNumber, fragmento: mm[0] });
+                }
+            }
+        }
+
         for (const { regla, regex } of explicitPatterns) {
             regex.lastIndex = 0;
             let m;
@@ -619,15 +632,29 @@ class CuentaPeriodoResolver {
                 }
             }
         } else if (extractedContracts.length > 1) {
-            const codes = extractedContracts.map(c => c.codigo);
-            contradictions.push(Object.freeze({
-                type: 'MULTIPLE_CONTRACT_NUMBERS',
-                values: codes,
-                description: `Múltiples números de contrato detectados en el documento: ${codes.join(', ')}`
-            }));
-            securityFlagsSet.add(SECURITY_FLAGS.DOCUMENT_CONTRADICTION_DETECTED);
-            relacionContrato = RELACION_DOCUMENTAL.CONTRADICCION;
-            coincideContrato = false;
+            const expectedMatch = expectedNorm ? extractedContracts.find(c => c.codigo === expectedNorm) : null;
+            const isNarrativeReport = tipoDocumental === CODIGOS.INFORME_CONTRATISTA || tipoDocumental === CODIGOS.INFORME_SUPERVISOR;
+            if (expectedMatch && isNarrativeReport && safePages.length >= 3) {
+                codigoContratoDetectado = expectedMatch.codigo;
+                coincideContrato = true;
+                relacionContrato = 'MATCH';
+                evidencias.push(Object.freeze({
+                    regla: expectedMatch.regla,
+                    pagina: expectedMatch.pagina,
+                    fragmento: expectedMatch.fragmento
+                }));
+                warnings.push(`MULTIPLE_CONTRACT_NUMBERS_IN_REPORT:expected=${expectedNorm}:all=${extractedContracts.map(c => c.codigo).join(',')}`);
+            } else {
+                const codes = extractedContracts.map(c => c.codigo);
+                contradictions.push(Object.freeze({
+                    type: 'MULTIPLE_CONTRACT_NUMBERS',
+                    values: codes,
+                    description: `Múltiples números de contrato detectados en el documento: ${codes.join(', ')}`
+                }));
+                securityFlagsSet.add(SECURITY_FLAGS.DOCUMENT_CONTRADICTION_DETECTED);
+                relacionContrato = RELACION_DOCUMENTAL.CONTRADICCION;
+                coincideContrato = false;
+            }
         }
 
         // 2. Periodo y naturaleza del informe
@@ -684,14 +711,28 @@ class CuentaPeriodoResolver {
                 }
 
                 if (explicitAccounts.length > 1) {
-                    contradictions.push(Object.freeze({
-                        type: 'MULTIPLE_ACCOUNT_NUMBERS',
-                        values: explicitAccounts.map(a => a.numeroCuenta),
-                        description: `Múltiples números de cuenta explícitos declarados: ${explicitAccounts.map(a => a.numeroCuenta).join(', ')}`
-                    }));
-                    securityFlagsSet.add(SECURITY_FLAGS.DOCUMENT_CONTRADICTION_DETECTED);
-                    numeroCuentaDetectada = null;
-                    origenPertinenciaCuenta = PERTINENCIA_CUENTA_ORIGEN.INDETERMINATE;
+                    const solNum = numeroCuentaSolicitada !== null && numeroCuentaSolicitada !== undefined ? Number(numeroCuentaSolicitada) : null;
+                    const consolidadaMatch = solNum !== null && explicitAccounts.some(a => a.regla === 'EXPLICIT_CUENTA_CONSOLIDADA')
+                        ? explicitAccounts.find(a => a.numeroCuenta === solNum)
+                        : null;
+                    if (consolidadaMatch) {
+                        numeroCuentaDetectada = consolidadaMatch.numeroCuenta;
+                        origenPertinenciaCuenta = PERTINENCIA_CUENTA_ORIGEN.EXPLICIT;
+                        evidencias.push(Object.freeze({
+                            regla: consolidadaMatch.regla,
+                            pagina: consolidadaMatch.pagina,
+                            fragmento: consolidadaMatch.fragmento
+                        }));
+                    } else {
+                        contradictions.push(Object.freeze({
+                            type: 'MULTIPLE_ACCOUNT_NUMBERS',
+                            values: explicitAccounts.map(a => a.numeroCuenta),
+                            description: `Múltiples números de cuenta explícitos declarados: ${explicitAccounts.map(a => a.numeroCuenta).join(', ')}`
+                        }));
+                        securityFlagsSet.add(SECURITY_FLAGS.DOCUMENT_CONTRADICTION_DETECTED);
+                        numeroCuentaDetectada = null;
+                        origenPertinenciaCuenta = PERTINENCIA_CUENTA_ORIGEN.INDETERMINATE;
+                    }
                 } else if (explicitAccounts.length === 1) {
                     const explicitNum = explicitAccounts[0].numeroCuenta;
                     if (inferredResult.numeroCuenta !== null && inferredResult.numeroCuenta !== explicitNum) {

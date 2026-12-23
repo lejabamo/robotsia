@@ -21,11 +21,17 @@ const PizZip = require('pizzip');
 
 const FILTROS_DOC_CONTRACTUALES_ZIP = [
   { clave: 'CDP', regex: /\bCDP\b|DISPONIBILIDAD\s+PRESUPUESTAL/i },
-  { clave: 'CONSTANCIA_ESTUDIOS', regex: /CONSTANCIA\s+DE\s+ESTUDIOS?/i },
-  { clave: 'EXPERIENCIA_LABORAL', regex: /EXPERIENCIA\s+LABORAL/i },
+  { clave: 'CONSTANCIA_ESTUDIOS', regex: /(?:CONSTANCIA|CERTIFICADO)\s+DE\s+ESTUDIOS?|DIPLOMA|ACTA\s+DE\s+GRADO|TITULO\s+PROFESIONAL/i },
+  { clave: 'EXPERIENCIA_LABORAL', regex: /EXPERIENCIA\s+LABORAL|HOJA\s+DE\s+VIDA|CERTIFICACION(?:ES)?\s+LABORAL/i },
   { clave: 'CERTIFICADO_INEXISTENCIA', regex: /^(?!.*SOLICITUD).*INEXISTENCIA/i },
   { clave: 'ESTUDIOS_PREVIOS', regex: /ESTUDIOS?\s+PREVIOS?/i },
-  { clave: 'IDONEIDAD', regex: /IDONEIDAD/i }
+  { clave: 'IDONEIDAD', regex: /IDONEIDAD/i },
+  { clave: 'OTROSI_MODIFICACION', regex: /OTRO\s*S[IÍ]|MODIFICACION|ADICION|PRORROGA/i },
+  { clave: 'REGISTRO_PRESUPUESTAL', regex: /\bRP\b|REGISTRO\s+PRESUPUESTAL/i },
+  { clave: 'CERTIFICADO_ARL', regex: /\bARL\b|RIESGOS\s+LABORALES/i },
+  { clave: 'DESIGNACION_SUPERVISION', regex: /DESIGNACION.*SUPERVIS/i },
+  { clave: 'CLAUSULADO', regex: /CLAUSULADO/i },
+  { clave: 'COMPROBANTE_EGRESO', regex: /COMPROBANTE\s+DE\s+EGRESO|ORDEN\s+DE\s+PAGO/i }
 ];
 
 function guardarUnicoPath(outputDir, nombreArchivo) {
@@ -469,9 +475,10 @@ async function descargarDocumentosSecop(codigoContrato, outputDir, options = {})
               ).replace(/\s+/g, ' ').trim();
               if (!rawText || /^\(?detalle\)?$/i.test(rawText)) continue;
               const normText = rawText.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
-              const esZipContractual = /documentos?\s+contractuales|\.zip$/i.test(normText);
+              const esZipContractual = /documentos?\s+contractuales|precontractuales|\.zip$/i.test(normText);
+              const filtroS5 = FILTROS_DOC_CONTRACTUALES_ZIP.find(f => f.regex.test(normText));
               const esClausulado = /clausulado/i.test(normText);
-              if (!esZipContractual && !esClausulado) continue;
+              if (!esZipContractual && !esClausulado && !filtroS5) continue;
               if (vistosS5.has(normText.toUpperCase())) continue;
               vistosS5.add(normText.toUpperCase());
               descargadosS5++;
@@ -504,7 +511,8 @@ async function descargarDocumentosSecop(codigoContrato, outputDir, options = {})
                   try { fs.unlinkSync(tmpZip); } catch (_e) {}
                 }
               } else {
-                const destPath = guardarUnicoPath(outputDir, `${codigoContrato}_S5_CLAUSULADO_${suggested}`);
+                const claveS5 = filtroS5 ? filtroS5.clave : 'CLAUSULADO';
+                const destPath = guardarUnicoPath(outputDir, `${codigoContrato}_S5_${claveS5}_${suggested}`);
                 await dl.saveAs(destPath);
                 const size = fs.statSync(destPath).size;
                 documentosDescargados++;
