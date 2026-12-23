@@ -53,7 +53,11 @@ function extraerPdfsDeArchivoComprimido(archivePath, outputDir, codigoContrato) 
   const extraidos = [];
   const tmpExtractDir = fs.mkdtempSync(path.join(os.tmpdir(), 'secop_rar_'));
   try {
-    execFileSync('unar', ['-q', '-f', '-o', tmpExtractDir, archivePath], { timeout: 120000 });
+    try {
+      execFileSync('unar', ['-q', '-f', '-o', tmpExtractDir, archivePath], { timeout: 120000 });
+    } catch (unarErr) {
+      // unar puede salir con error si 1-2 archivos internos del RAR fallan, pero igual deja extraídos los demás PDFs válidos
+    }
     const walk = (dir) => {
       for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
         const full = path.join(dir, entry.name);
@@ -67,6 +71,10 @@ function extraerPdfsDeArchivoComprimido(archivePath, outputDir, codigoContrato) 
         if (!match) continue;
         const clave = match.clave;
         const destino = guardarUnicoPath(outputDir, `${codigoContrato}_S5_${clave}_${entry.name}`);
+        const hdr = Buffer.alloc(5);
+        const fdH = fs.openSync(full, 'r');
+        try { fs.readSync(fdH, hdr, 0, 5, 0); } finally { fs.closeSync(fdH); }
+        if (hdr.toString() !== '%PDF-') continue;
         fs.copyFileSync(full, destino);
         extraidos.push({ clave, nombre: path.basename(destino), tamano_bytes: fs.statSync(destino).size });
       }
@@ -514,8 +522,9 @@ async function descargarDocumentosSecop(codigoContrato, outputDir, options = {})
               const esZipContractual = /documentos?\s+(?:contractuales|del\s+proceso|precontractuales)|\.zip$/i.test(normText);
               const filtroS5 = FILTROS_DOC_CONTRACTUALES_ZIP.find(f => f.regex.test(normText));
               const esClausulado = /clausulado/i.test(normText);
-              const esArchivoS5 = /\.(?:pdf|zip|rar|7z)$/i.test(normText) || /download/i.test(elIdS5);
+              const esArchivoS5 = /\.(?:pdf|zip|rar|7z)$/i.test(normText);
               if (!esZipContractual && !esClausulado && !filtroS5 && !esArchivoS5) continue;
+              if (!(await link.isVisible().catch(() => false))) continue;
               if (vistosS5.has(normText.toUpperCase())) continue;
               vistosS5.add(normText.toUpperCase());
               descargadosS5++;
