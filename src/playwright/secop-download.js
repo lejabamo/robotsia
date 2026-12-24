@@ -1353,7 +1353,7 @@ async function descargarPlanDePagos({
       await closeBtn.click({ force: true }).catch(() => {});
     } else {
       const innerClose = invFrame.locator('input[value="Cerrar"], button:has-text("Cerrar"), a:has-text("Cerrar"), #btnClose, #btnCancel').first();
-      if (innerClose && (await innerClose.count().catch(() => 0)) > 0) {
+      if (innerClose && typeof innerClose.count === 'function' && (await innerClose.count().catch(() => 0)) > 0) {
         await innerClose.click({ force: true }).catch(() => {});
       } else if (workPage.keyboard && typeof workPage.keyboard.press === 'function') {
         await workPage.keyboard.press('Escape').catch(() => {});
