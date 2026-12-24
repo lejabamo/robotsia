@@ -698,10 +698,10 @@ async function descubrirYDescargarSeccion5({
           throw crearErrorConCodigo('DESCARGA_NO_VERIFICADA', `Sin evento de descarga para "${etiqueta}"`);
         }
 
-        const suggested = sanitizarNombreArchivo(
-          (typeof dl.suggestedFilename === 'function' ? dl.suggestedFilename() : '') || etiqueta,
-          `S5_Doc_${resumenS5.encontrados}.pdf`
-        );
+        const rawSuggested = typeof dl.suggestedFilename === 'function' ? String(dl.suggestedFilename() || '').trim() : '';
+        const esNombreGenerico = !rawSuggested || /^download(?:\.[a-z0-9]{1,5})?$/i.test(rawSuggested) || !path.extname(rawSuggested);
+        const nombreElegido = (esNombreGenerico && etiqueta) ? etiqueta : (rawSuggested || etiqueta);
+        const suggested = sanitizarNombreArchivo(nombreElegido, `S5_Doc_${resumenS5.encontrados}.pdf`);
         const tmpFile = guardarUnicoPath(outputDir, `_tmp_${codigoContrato}_${suggested}`);
         try {
           await dl.saveAs(tmpFile);
@@ -825,7 +825,8 @@ async function descubrirYDescargarSeccion5({
         }
       } else {
         const claveS5 = clasificarNombreDocumento(suggested || etiqueta);
-        const nombreFinal = `${codigoContrato}_S5_${claveS5}_${suggested}`;
+        const nombreConPdf = /\.pdf$/i.test(suggested) ? suggested : `${suggested}.pdf`;
+        const nombreFinal = `${codigoContrato}_S5_${claveS5}_${nombreConPdf}`;
         const guardado = guardarPdfConDeduplicacion({
           buffer,
           outputDir,
@@ -1164,6 +1165,9 @@ async function descargarPlanDePagos({
 
   logger.info(`Sección 7 Plan de Pagos: ${totalPagos} pago(s) encontrados. Inspeccionando Detalle del pago...`);
 
+  let prevIframeUrl = '';
+  let prevFirstOnclick = '';
+
   for (let pIdx = 0; pIdx < totalPagos; pIdx++) {
     const detLink = workPage.locator(`#lnkInvoiceDetailLinkGen_${pIdx}`).first();
     if ((await detLink.count().catch(() => 0)) === 0) continue;
@@ -1173,12 +1177,30 @@ async function descargarPlanDePagos({
 
     const iframeLoc = workPage.locator('#ContractInvoiceId_iframe').first();
     await iframeLoc.waitFor({ state: 'visible', timeout: 15000 }).catch(() => null);
-    if (typeof workPage.waitForTimeout === 'function') {
-      await workPage.waitForTimeout(2500);
-    }
 
     const invFrame = workPage.frameLocator('#ContractInvoiceId_iframe');
     const dlBtns = invFrame.locator('a:has-text("Descargar"), a[title*="Descargar"], button:has-text("Descargar"), input[value*="Descargar"]');
+
+    // Si es un pago posterior (#2, #3...), esperar a que el iframe recargue un pago distinto al anterior
+    if (pIdx > 0 && (prevIframeUrl || prevFirstOnclick) && typeof workPage.waitForTimeout === 'function') {
+      let cambioDetectado = false;
+      for (let intentoSync = 0; intentoSync < 16; intentoSync++) {
+        await workPage.waitForTimeout(500);
+        const curFrame = typeof workPage.frames === 'function'
+          ? workPage.frames().find(f => f.name() === 'ContractInvoiceId_iframe' || /ContractInvoiceEdit/i.test(f.url()))
+          : null;
+        const curUrl = curFrame ? curFrame.url() : '';
+        const curOnclick = await dlBtns.first().getAttribute('onclick', { timeout: 1000 }).catch(() => '');
+        if ((curUrl && curUrl !== prevIframeUrl) || (curOnclick && curOnclick !== prevFirstOnclick)) {
+          cambioDetectado = true;
+          break;
+        }
+      }
+      logger.info(`Plan de Pagos (Pago #${pIdx + 1}): sincronización de iframe cambioDetectado=${cambioDetectado}.`);
+    } else if (typeof workPage.waitForTimeout === 'function') {
+      await workPage.waitForTimeout(2500);
+    }
+
     await dlBtns.first().waitFor({ state: 'visible', timeout: 10000 }).catch(() => null);
 
     const cnt = await dlBtns.count().catch(() => 0);
@@ -1204,8 +1226,16 @@ async function descargarPlanDePagos({
         continue;
       }
 
+      if (j === 0) {
+        const curFrameNow = typeof workPage.frames === 'function'
+          ? workPage.frames().find(f => f.name() === 'ContractInvoiceId_iframe' || /ContractInvoiceEdit/i.test(f.url()))
+          : null;
+        prevIframeUrl = curFrameNow ? curFrameNow.url() : prevIframeUrl;
+        if (meta.onclick) prevFirstOnclick = meta.onclick;
+      }
+
       resumenPagos.encontrados++;
-      const rowDocName = await invFrame.locator(`#spnSupplierDocumentNameValue_${j}`).innerText().catch(() => '');
+      const rowDocName = await invFrame.locator(`#spnSupplierDocumentNameValue_${j}`).innerText({ timeout: 1500 }).catch(() => '');
       const nombreEsperado = sanitizarNombreArchivo((rowDocName || '').trim(), `Pago_${pIdx + 1}_Doc_${j + 1}.pdf`);
 
       const intentoRes = await ejecutarConReintentoControlado(async () => {
@@ -1318,14 +1348,20 @@ async function descargarPlanDePagos({
       }
     }
 
-    const closeBtn = workPage.locator('#ContractInvoiceId_close, .ui-dialog-titlebar-close, button[title="Close"], button[title="Cerrar"]').first();
+    const closeBtn = workPage.locator('#ContractInvoiceId_close, a.ui-dialog-titlebar-close, .ui-dialog-titlebar-close, button[title="Close"], button[title="Cerrar"], [id*="Invoice"][id*="Close"]').first();
     if ((await closeBtn.count().catch(() => 0)) > 0) {
       await closeBtn.click({ force: true }).catch(() => {});
-    } else if (workPage.keyboard && typeof workPage.keyboard.press === 'function') {
-      await workPage.keyboard.press('Escape').catch(() => {});
+    } else {
+      const innerClose = invFrame.locator('input[value="Cerrar"], button:has-text("Cerrar"), a:has-text("Cerrar"), #btnClose, #btnCancel').first();
+      if (innerClose && (await innerClose.count().catch(() => 0)) > 0) {
+        await innerClose.click({ force: true }).catch(() => {});
+      } else if (workPage.keyboard && typeof workPage.keyboard.press === 'function') {
+        await workPage.keyboard.press('Escape').catch(() => {});
+      }
     }
+    await iframeLoc.waitFor({ state: 'hidden', timeout: 3000 }).catch(() => null);
     if (typeof workPage.waitForTimeout === 'function') {
-      await workPage.waitForTimeout(1000);
+      await workPage.waitForTimeout(800);
     }
   }
 

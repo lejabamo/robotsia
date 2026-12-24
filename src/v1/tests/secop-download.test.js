@@ -492,4 +492,121 @@ describe('secop-download.js - Corrección integrada S5, Plan de Pagos e integrid
     expect(fallido.intentos).toBe(2);
     expect(llamadasPersistentes).toBe(2);
   });
+
+  test('9. Documento S5 con suggestedFilename genérico "download" conserva nombre del enlace, extensión .pdf y clasificación', async () => {
+    const pdfOtrosi = crearPdfValido('OTROSI_01_4276');
+    const enlaces = [
+      crearMockLink({
+        text: '4. OTROSÍ No. 01 AL CONTRATO ELECTRÓNICO No. 4276-2026 DANIEL F.pdf',
+        id: 'lnkS5_Otrosi',
+        onclick: 'DownloadDoc(4)'
+      })
+    ];
+    const workPage = crearMockWorkPageS5({
+      enlaces,
+      downloadQueue: [crearMockDownload('download', pdfOtrosi)]
+    });
+
+    const resultados = [];
+    const s5 = await descubrirYDescargarSeccion5({
+      workPage,
+      outputDir: tmpDir,
+      codigoContrato: '4276-2026',
+      hashesVistos: new Map(),
+      hashesOriginales: new Map(),
+      resultadosDescarga: resultados,
+      archivosOriginales: [],
+      screenshotsDir: tmpDir,
+      logger: silentLogger,
+      delayMs: 1
+    });
+
+    expect(s5.descargados).toBe(1);
+    expect(s5.fallidos).toBe(0);
+    expect(resultados[0].indice).toBe('S5-OTROSI_MODIFICACION');
+    expect(resultados[0].nombre.endsWith('.pdf')).toBe(true);
+    expect(resultados[0].nombre).toContain('OTROSÍ');
+  });
+
+  test('10. Plan de Pagos usa timeout corto para nombre de fila y sincroniza cambio de iframe entre Pago #1 y Pago #2', async () => {
+    const pdfPago1 = crearPdfValido('PAGO_1_CONTENT');
+    const pdfPago2 = crearPdfValido('PAGO_2_CONTENT');
+
+    let pagoActivo = 0;
+    const innerTextSpy = jest.fn().mockRejectedValue(new Error('not found'));
+    const getMock = jest.fn().mockImplementation(async (url) => ({
+      status: () => 200,
+      ok: () => true,
+      headers: () => ({ 'content-type': 'application/pdf', 'content-disposition': `attachment; filename="Pago_${pagoActivo}.pdf"` }),
+      body: async () => (pagoActivo === 1 ? pdfPago1 : pdfPago2)
+    }));
+
+    const btnFactory = () => ({
+      evaluate: jest.fn().mockImplementation(async () => ({
+        tag: 'A',
+        id: 'lnkBuyerDocumentDownloadFile_0',
+        txt: 'Descargar',
+        title: 'Descargar',
+        href: '',
+        onclick: `getAction('/DownloadFile?fileId=${pagoActivo === 1 ? '111' : '222'}',true)`,
+        visible: true
+      })),
+      getAttribute: jest.fn().mockImplementation(async () => `getAction('/DownloadFile?fileId=${pagoActivo === 1 ? '111' : '222'}',true)`),
+      scrollIntoViewIfNeeded: jest.fn().mockResolvedValue(undefined),
+      click: jest.fn().mockResolvedValue(undefined)
+    });
+
+    const dlBtns = {
+      first: jest.fn().mockImplementation(() => ({
+        waitFor: jest.fn().mockResolvedValue(undefined),
+        getAttribute: jest.fn().mockImplementation(async () => `getAction('/DownloadFile?fileId=${pagoActivo === 1 ? '111' : '222'}',true)`)
+      })),
+      count: jest.fn().mockResolvedValue(1),
+      nth: jest.fn().mockImplementation(() => btnFactory())
+    };
+    const invFrame = {
+      locator: jest.fn().mockImplementation((sel) => {
+        if (sel.startsWith('#spnSupplierDocumentNameValue_')) return { innerText: innerTextSpy };
+        if (sel.includes('btnClose')) return { first: () => ({ count: jest.fn().mockResolvedValue(0) }) };
+        return dlBtns;
+      })
+    };
+
+    const workPage = {
+      url: () => 'https://www.secop.gov.co/Contract/1',
+      frames: () => [{ name: () => 'ContractInvoiceId_iframe', url: () => `https://www.secop.gov.co/Invoice?id=${pagoActivo}` }],
+      context: () => ({ request: { get: getMock, post: getMock } }),
+      frameLocator: () => invFrame,
+      waitForTimeout: jest.fn().mockResolvedValue(undefined),
+      locator: jest.fn().mockImplementation((sel) => {
+        if (sel === '[id^="lnkInvoiceDetailLinkGen_"]') return { count: jest.fn().mockResolvedValue(2) };
+        if (sel === '#lnkInvoiceDetailLinkGen_0') return { first: () => ({ count: jest.fn().mockResolvedValue(1), click: jest.fn().mockImplementation(async () => { pagoActivo = 1; }) }) };
+        if (sel === '#lnkInvoiceDetailLinkGen_1') return { first: () => ({ count: jest.fn().mockResolvedValue(1), click: jest.fn().mockImplementation(async () => { pagoActivo = 2; }) }) };
+        if (sel === '#ContractInvoiceId_iframe') return { first: () => ({ waitFor: jest.fn().mockResolvedValue(undefined) }) };
+        return { first: () => ({ count: jest.fn().mockResolvedValue(0) }) };
+      }),
+      keyboard: { press: jest.fn().mockResolvedValue(undefined) }
+    };
+
+    const resultados = [];
+    const pagos = await descargarPlanDePagos({
+      workPage,
+      outputDir: tmpDir,
+      codigoContrato: '4276-2026',
+      hashesVistos: new Map(),
+      resultadosDescarga: resultados,
+      archivosDescargados: [],
+      archivosOriginales: [],
+      screenshotsDir: tmpDir,
+      logger: silentLogger,
+      maxIntentos: 1,
+      delayMs: 1
+    });
+
+    expect(pagos.encontrados).toBe(2);
+    expect(pagos.descargados).toBe(2);
+    expect(pagos.duplicados).toBe(0);
+    expect(pagos.fallidos).toBe(0);
+    expect(innerTextSpy).toHaveBeenCalledWith({ timeout: 1500 });
+  });
 });
