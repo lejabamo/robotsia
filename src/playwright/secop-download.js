@@ -1753,11 +1753,23 @@ async function descargarDocumentosSecop(codigoContrato, outputDir, options = {})
             throw crearErrorConCodigo('DESCARGA_NO_VERIFICADA', 'No se detectó evento de descarga');
           }
 
-          let suggested = download.suggestedFilename();
-          if (!suggested || suggested === 'download') {
-            suggested = `Documento_${i}.pdf`;
+          let suggested = (download.suggestedFilename() || '').trim();
+          const esGenericoExec = !suggested || /^download(?:\.[a-z0-9]{1,5})?$/i.test(suggested) || !path.extname(suggested);
+          if (esGenericoExec) {
+            const nombreFila = await link.evaluate(el => {
+              const row = el.closest('tr');
+              if (!row) return '';
+              const textos = Array.from(row.querySelectorAll('td, span, a'))
+                .map(n => (n.innerText || n.textContent || '').replace(/\s+/g, ' ').trim())
+                .filter(t => t.length >= 4 && t.length <= 160)
+                .filter(t => !/^(?:descargar|ver|detalle|eliminar|editar|si|no|\d+(?:[.,]\d+)?\s*(?:kb|mb|bytes?)|\d{1,2}\/\d{1,2}\/\d{2,4}.*)$/i.test(t));
+              const conPdf = textos.find(t => /\.pdf$/i.test(t));
+              return conPdf || textos[0] || '';
+            }).catch(() => '');
+            suggested = nombreFila || `Documento_${i}.pdf`;
           }
           suggested = sanitizarNombreArchivo(suggested, `Documento_${i}.pdf`);
+          if (!/\.pdf$/i.test(suggested)) suggested = `${suggested}.pdf`;
 
           const tmpPath = guardarUnicoPath(outputDir, `_tmp_exec_${codigoContrato}_${suggested}`);
           try {

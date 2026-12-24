@@ -682,7 +682,7 @@ function createExpedienteRouter({
   // =========================================================================
   // 6. Resolver conflicto de versiones mediante decisión humana justificada
   // =========================================================================
-  router.post('/solicitudes/:id/conflictos/resolver', auth, requiereRol('admin', 'supervisor'), async (req, res) => {
+  router.post('/solicitudes/:id/conflictos/resolver', auth, requiereRol('admin', 'supervisor', 'ingeniero', 'operador'), async (req, res) => {
     try {
       const solicitudId = parseInt(req.params.id, 10);
       const { slotKey, hashSeleccionado, motivo, autoReanalizar = true } = req.body || {};

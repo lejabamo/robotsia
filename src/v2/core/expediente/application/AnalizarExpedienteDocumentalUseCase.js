@@ -612,12 +612,22 @@ class AnalizarExpedienteDocumentalUseCase {
             // si no presentan MISMATCH ni contradicción, se validan por contexto del expediente.
             const TIPOS_PRECONTRACTUALES = new Set([
                 'CDP', 'ESTUDIOS_PREVIOS', 'CERTIFICADO_INEXISTENCIA',
-                'IDONEIDAD', 'CERTIFICADO_ESTUDIOS', 'EXPERIENCIA_LABORAL'
+                'IDONEIDAD', 'CERTIFICADO_ESTUDIOS', 'EXPERIENCIA_LABORAL',
+                'CERTIFICADO_ARL'
+            ]);
+            const TIPOS_HISTORICOS_SIN_CONTRATO_ACTUAL = new Set([
+                'EXPERIENCIA_LABORAL', 'CERTIFICADO_ESTUDIOS'
             ]);
             if (
                 identidadContractual === IDENTIDAD_CONTRACTUAL.UNVERIFIED &&
                 reglaIdentidad === 'INSUFFICIENT_CONTRACT_EVIDENCE' &&
                 TIPOS_PRECONTRACTUALES.has(seg.tipoDocumental)
+            ) {
+                identidadContractual = IDENTIDAD_CONTRACTUAL.VERIFIED;
+                reglaIdentidad = 'PRECONTRACTUAL_DOC_EXPEDIENTE_CONTEXT';
+            } else if (
+                TIPOS_HISTORICOS_SIN_CONTRATO_ACTUAL.has(seg.tipoDocumental) &&
+                identidadContractual !== IDENTIDAD_CONTRACTUAL.VERIFIED
             ) {
                 identidadContractual = IDENTIDAD_CONTRACTUAL.VERIFIED;
                 reglaIdentidad = 'PRECONTRACTUAL_DOC_EXPEDIENTE_CONTEXT';

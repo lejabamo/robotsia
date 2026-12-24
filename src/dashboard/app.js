@@ -1579,6 +1579,30 @@ async function ejecutarAnalisisExpediente(solicitudId) {
   }
 }
 
+function verPdfSeguroDesdeBtn(btn) {
+  if (!btn || !btn.dataset) return;
+  verPdfSeguro(Number(btn.dataset.solicitudId), btn.dataset.hash || '', btn.dataset.nombre || 'documento.pdf');
+}
+
+function abrirModalResolverConflictoDesdeBtn(btn) {
+  if (!btn || !btn.dataset) return;
+  abrirModalResolverConflicto(
+    Number(btn.dataset.solicitudId),
+    btn.dataset.slotKey || '',
+    btn.dataset.hash || '',
+    btn.dataset.nombre || ''
+  );
+}
+
+function confirmarResolucionConflictoDesdeBtn(btn) {
+  if (!btn || !btn.dataset) return;
+  confirmarResolucionConflicto(
+    Number(btn.dataset.solicitudId),
+    btn.dataset.slotKey || '',
+    btn.dataset.hash || ''
+  );
+}
+
 function abrirModalResolverConflicto(solicitudId, slotKey, hashSeleccionado, nombreArchivo) {
   const backdrop = document.getElementById('modalBackdrop');
   const modal = document.getElementById('modalContent');
@@ -1598,7 +1622,11 @@ function abrirModalResolverConflicto(solicitudId, slotKey, hashSeleccionado, nom
     </div>
     <div class="modal-actions">
       <button class="btn btn-outline" onclick="closeModal()">Cancelar</button>
-      <button class="btn btn-approve" id="btnConfirmarResolucion" onclick="confirmarResolucionConflicto(${solicitudId}, '${esc(slotKey)}', '${esc(hashSeleccionado)}')">
+      <button type="button" class="btn btn-approve" id="btnConfirmarResolucion"
+        data-solicitud-id="${solicitudId}"
+        data-slot-key="${esc(slotKey)}"
+        data-hash="${esc(hashSeleccionado)}"
+        onclick="confirmarResolucionConflictoDesdeBtn(this)">
         ✅ Registrar Decisión y Reanalizar
       </button>
     </div>
