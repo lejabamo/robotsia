@@ -2,10 +2,14 @@
  * ============================================
  * WF-02: Descarga Automatizada desde SECOP II
  * ============================================
- * Script Playwright que realiza:
+ * Script Playwright (estrictamente solo lectura) que realiza:
  * 1. Login en SECOP II
  * 2. Búsqueda del contrato por código
- * 3. Descarga de los 4 documentos requeridos
+ * 3. Descarga de documentos de Sección 5, Ejecución y Plan de Pagos
+ *    - Descubrimiento S5 independiente del nombre de archivo
+ *    - Verificación explícita de cobertura de Sección 5
+ *    - Contabilización estricta de fallos y reintentos controlados
+ *    - Conservación de documentos originales y deduplicación por SHA-256
  *
  * USO: node secop-download.js --contrato "2025-OPS-015" --output "./downloads"
  */
@@ -15,9 +19,21 @@ const stealth = require('puppeteer-extra-plugin-stealth')();
 chromium.use(stealth);
 const path = require('path');
 const fs = require('fs');
-
-// EXTRAER_DOC_CONTRACTUALES_ZIP_V1
+const os = require('os');
+const crypto = require('crypto');
+const { execFileSync } = require('child_process');
 const PizZip = require('pizzip');
+
+require('dotenv').config();
+
+const { conReintentos, esperar } = require('../utils/helpers');
+const { evaluateSecopAccess, isRestrictedEnvironment } = require('../config/integration-controls');
+const { workflowLogger } = require('../utils/logger');
+
+const log = workflowLogger('WF-02');
+const SCREENSHOTS_DIR = path.join(__dirname, '../../screenshots');
+
+const MIN_PDF_BYTES = 64;
 
 const FILTROS_DOC_CONTRACTUALES_ZIP = [
   { clave: 'CDP', regex: /\bCDP\b|DISPONIBILIDAD\s+PRESUPUESTAL/i },
@@ -34,30 +50,288 @@ const FILTROS_DOC_CONTRACTUALES_ZIP = [
   { clave: 'COMPROBANTE_EGRESO', regex: /COMPROBANTE\s+DE\s+EGRESO|ORDEN\s+DE\s+PAGO/i }
 ];
 
+const ACCIONES_ESCRITURA_RE = /\b(?:eliminar|borrar|quitar|agregar|anadir|añadir|cargar|subir|adjuntar|editar|modificar|guardar|enviar|radicar|firmar|aprobar|rechazar|publicar|anular|delete|remove|upload|create|save|submit|update|edit|addnew)\b/i;
+const ACCIONES_NAVEGACION_TEXTO_RE = /^(?:\(?detalle\)?|ver|volver|cancelar|cerrar|imprimir|buscar|siguiente|anterior|inicio|ayuda|salir)$/i;
+
+function normalizarTexto(texto) {
+  return String(texto || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function sanitizarNombreArchivo(nombre, fallback = 'Documento.pdf') {
+  const limpio = String(nombre || '')
+    .replace(/[<>:"/\\|?*\x00-\x1f]/g, '_')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return limpio || fallback;
+}
+
 function guardarUnicoPath(outputDir, nombreArchivo) {
-  let destino = path.join(outputDir, nombreArchivo);
+  const limpio = sanitizarNombreArchivo(nombreArchivo);
+  let destino = path.join(outputDir, limpio);
   let counter = 1;
   while (fs.existsSync(destino)) {
-    const ext = path.extname(nombreArchivo);
-    const base = path.basename(nombreArchivo, ext);
+    const ext = path.extname(limpio);
+    const base = path.basename(limpio, ext);
     destino = path.join(outputDir, `${base}_v${counter}${ext}`);
     counter++;
   }
   return destino;
 }
 
-const { execFileSync } = require('child_process');
-const os = require('os');
+function calcularSha256Buffer(buffer) {
+  return crypto.createHash('sha256').update(buffer).digest('hex');
+}
 
-function extraerPdfsDeArchivoComprimido(archivePath, outputDir, codigoContrato) {
+function calcularSha256Archivo(filePath) {
+  return calcularSha256Buffer(fs.readFileSync(filePath));
+}
+
+function cargarHashesExistentes(outputDir) {
+  const hashes = new Map();
+  if (!outputDir || !fs.existsSync(outputDir)) return hashes;
+  for (const entry of fs.readdirSync(outputDir, { withFileTypes: true })) {
+    if (!entry.isFile() || entry.name.startsWith('_tmp_')) continue;
+    const fullPath = path.join(outputDir, entry.name);
+    try {
+      const sha = calcularSha256Archivo(fullPath);
+      if (!hashes.has(sha)) {
+        hashes.set(sha, fullPath);
+      }
+    } catch (_err) {
+      // Ignorar archivos ilegibles al precargar índice
+    }
+  }
+  return hashes;
+}
+
+function clasificarNombreDocumento(nombre) {
+  const norm = normalizarTexto(nombre).toUpperCase();
+  const match = FILTROS_DOC_CONTRACTUALES_ZIP.find(f => f.regex.test(norm));
+  return match ? match.clave : 'SIN_CLASIFICAR';
+}
+
+function esControlSoloLectura(meta = {}) {
+  const textoNorm = normalizarTexto(meta.text || meta.txt || '');
+  const titleNorm = normalizarTexto(meta.title || '');
+  const idStr = String(meta.id || '');
+  const onclickStr = String(meta.onclick || '');
+  const hrefStr = String(meta.href || '');
+
+  if (textoNorm && ACCIONES_NAVEGACION_TEXTO_RE.test(textoNorm)) return false;
+
+  const campos = [textoNorm, titleNorm, idStr, onclickStr, hrefStr].join(' ');
+  if (ACCIONES_ESCRITURA_RE.test(campos)) return false;
+
+  return true;
+}
+
+function esCandidatoDescargaS5(meta = {}, enTablaDocumental = false) {
+  if (!esControlSoloLectura(meta)) return false;
+
+  const idStr = String(meta.id || '');
+  if (idStr.startsWith('lnkDownloadExecutionDocument_')) return false;
+
+  const textoNorm = normalizarTexto(meta.text || meta.txt || '');
+  const titleNorm = normalizarTexto(meta.title || '');
+  const onclickStr = String(meta.onclick || '');
+  const hrefStr = String(meta.href || '');
+  const combinado = `${textoNorm} ${titleNorm}`.trim();
+
+  const tieneAccionDescarga =
+    /download|descarg|getfile|getdocument|attachment|document/i.test(idStr) ||
+    /download|descarg|getfile|getdocument|attachment/i.test(onclickStr) ||
+    /download|getfile|getdocument|attachment|\.(?:pdf|zip|rar|7z)(?:$|\?)/i.test(hrefStr);
+
+  const esArchivoConExtension = /\.(?:pdf|zip|rar|7z)$/i.test(textoNorm) || /\.(?:pdf|zip|rar|7z)$/i.test(titleNorm);
+  const esZipContractual = /documentos?\s+(?:contractuales|del\s+proceso|precontractuales)|\.zip$/i.test(combinado);
+  const esClausulado = /clausulado/i.test(combinado);
+  const coincideFiltro = FILTROS_DOC_CONTRACTUALES_ZIP.some(f => f.regex.test(combinado));
+
+  if (enTablaDocumental) {
+    const esEnlaceInteractivo = Boolean(hrefStr && hrefStr !== '#') || Boolean(onclickStr) || tieneAccionDescarga || esArchivoConExtension;
+    return esEnlaceInteractivo && Boolean(textoNorm || titleNorm || idStr || tieneAccionDescarga);
+  }
+
+  return Boolean(esArchivoConExtension || esZipContractual || esClausulado || coincideFiltro || tieneAccionDescarga);
+}
+
+function validarIntegridadPdf(buffer, options = {}) {
+  const {
+    expectedContentLength = null,
+    minBytes = MIN_PDF_BYTES,
+    requireEof = true
+  } = options;
+
+  if (!Buffer.isBuffer(buffer) || buffer.length === 0) {
+    return { valido: false, codigo: 'ARCHIVO_CORRUPTO', motivo: 'Archivo vacío (0 bytes)' };
+  }
+
+  if (expectedContentLength && Number(expectedContentLength) > 0 && buffer.length < Number(expectedContentLength)) {
+    return {
+      valido: false,
+      codigo: 'DESCARGA_PARCIAL',
+      motivo: `Descarga incompleta: recibidos ${buffer.length} de ${expectedContentLength} bytes esperados`
+    };
+  }
+
+  if (buffer.length < minBytes) {
+    return {
+      valido: false,
+      codigo: 'ARCHIVO_CORRUPTO',
+      motivo: `Archivo demasiado pequeño para ser PDF válido (${buffer.length} bytes)`
+    };
+  }
+
+  const header = buffer.subarray(0, 5).toString('ascii');
+  if (header !== '%PDF-') {
+    return {
+      valido: false,
+      codigo: 'ARCHIVO_CORRUPTO',
+      motivo: 'Archivo sin cabecera %PDF- válida'
+    };
+  }
+
+  if (requireEof) {
+    const tailLen = Math.min(buffer.length, 2048);
+    const tail = buffer.subarray(buffer.length - tailLen).toString('latin1');
+    if (!tail.includes('%%EOF')) {
+      return {
+        valido: false,
+        codigo: 'DESCARGA_PARCIAL',
+        motivo: 'PDF truncado o corrupto (sin marcador %%EOF)'
+      };
+    }
+  }
+
+  return {
+    valido: true,
+    codigo: 'OK',
+    tamanoBytes: buffer.length,
+    sha256: calcularSha256Buffer(buffer)
+  };
+}
+
+function guardarPdfConDeduplicacion({
+  buffer,
+  outputDir,
+  nombreArchivo,
+  hashesVistos,
+  expectedContentLength = null,
+  minBytes = MIN_PDF_BYTES,
+  requireEof = true
+}) {
+  const validacion = validarIntegridadPdf(buffer, { expectedContentLength, minBytes, requireEof });
+  if (!validacion.valido) {
+    return {
+      ok: false,
+      duplicado: false,
+      codigo: validacion.codigo,
+      error: validacion.motivo
+    };
+  }
+
+  if (hashesVistos && hashesVistos.has(validacion.sha256)) {
+    const rutaExistente = hashesVistos.get(validacion.sha256);
+    return {
+      ok: true,
+      duplicado: true,
+      sha256: validacion.sha256,
+      ruta: rutaExistente,
+      nombre: path.basename(rutaExistente),
+      tamano_bytes: validacion.tamanoBytes
+    };
+  }
+
+  fs.mkdirSync(outputDir, { recursive: true });
+  const destino = guardarUnicoPath(outputDir, nombreArchivo);
+  fs.writeFileSync(destino, buffer);
+  if (hashesVistos) {
+    hashesVistos.set(validacion.sha256, destino);
+  }
+
+  return {
+    ok: true,
+    duplicado: false,
+    sha256: validacion.sha256,
+    ruta: destino,
+    nombre: path.basename(destino),
+    tamano_bytes: validacion.tamanoBytes
+  };
+}
+
+function conservarArchivoOriginal({
+  sourcePath = null,
+  buffer = null,
+  outputDir,
+  codigoContrato,
+  seccion = 'S5',
+  nombreOriginal,
+  hashesOriginales = null
+}) {
+  const data = buffer || (sourcePath ? fs.readFileSync(sourcePath) : null);
+  if (!data || data.length === 0) {
+    throw new Error('ORIGINAL_VACIO: No se puede conservar un archivo original vacío');
+  }
+
+  const sha256 = calcularSha256Buffer(data);
+  if (hashesOriginales && hashesOriginales.has(sha256)) {
+    const existente = hashesOriginales.get(sha256);
+    return {
+      ruta: existente,
+      nombre: path.basename(existente),
+      sha256,
+      tamano_bytes: data.length,
+      duplicado: true
+    };
+  }
+
+  fs.mkdirSync(outputDir, { recursive: true });
+  const nombreDestino = `${codigoContrato}_${seccion}_ORIGINAL_${sanitizarNombreArchivo(nombreOriginal, 'archivo.bin')}`;
+  const destino = guardarUnicoPath(outputDir, nombreDestino);
+  fs.writeFileSync(destino, data);
+
+  if (hashesOriginales) {
+    hashesOriginales.set(sha256, destino);
+  }
+
+  return {
+    ruta: destino,
+    nombre: path.basename(destino),
+    sha256,
+    tamano_bytes: data.length,
+    duplicado: false
+  };
+}
+
+function extraerPdfsDeArchivoComprimido(archivePath, outputDir, codigoContrato, options = {}) {
+  const {
+    hashesVistos = new Map(),
+    execUnar = null,
+    minBytes = MIN_PDF_BYTES,
+    requireEof = true
+  } = options;
+
   const extraidos = [];
+  const duplicados = [];
+  const corruptos = [];
+  const errores = [];
+
   const tmpExtractDir = fs.mkdtempSync(path.join(os.tmpdir(), 'secop_rar_'));
   try {
     try {
-      execFileSync('unar', ['-q', '-f', '-o', tmpExtractDir, archivePath], { timeout: 120000 });
+      if (typeof execUnar === 'function') {
+        execUnar(['-q', '-f', '-o', tmpExtractDir, archivePath], tmpExtractDir);
+      } else {
+        execFileSync('unar', ['-q', '-f', '-o', tmpExtractDir, archivePath], { timeout: 120000 });
+      }
     } catch (unarErr) {
-      // unar puede salir con error si 1-2 archivos internos del RAR fallan, pero igual deja extraídos los demás PDFs válidos
+      errores.push(`UNAR_WARNING: ${unarErr.message}`);
     }
+
     const walk = (dir) => {
       for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
         const full = path.join(dir, entry.name);
@@ -66,91 +340,1020 @@ function extraerPdfsDeArchivoComprimido(archivePath, outputDir, codigoContrato) 
           continue;
         }
         if (entry.name.startsWith('._') || !entry.name.toLowerCase().endsWith('.pdf')) continue;
-        const norm = entry.name.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase();
-        const match = FILTROS_DOC_CONTRACTUALES_ZIP.find(f => f.regex.test(norm));
-        if (!match) continue;
-        const clave = match.clave;
-        const destino = guardarUnicoPath(outputDir, `${codigoContrato}_S5_${clave}_${entry.name}`);
-        const hdr = Buffer.alloc(5);
-        const fdH = fs.openSync(full, 'r');
-        try { fs.readSync(fdH, hdr, 0, 5, 0); } finally { fs.closeSync(fdH); }
-        if (hdr.toString() !== '%PDF-') continue;
-        fs.copyFileSync(full, destino);
-        extraidos.push({ clave, nombre: path.basename(destino), tamano_bytes: fs.statSync(destino).size });
+
+        const clave = clasificarNombreDocumento(entry.name);
+        const buf = fs.readFileSync(full);
+        const res = guardarPdfConDeduplicacion({
+          buffer: buf,
+          outputDir,
+          nombreArchivo: `${codigoContrato}_S5_${clave}_${entry.name}`,
+          hashesVistos,
+          minBytes,
+          requireEof
+        });
+
+        if (!res.ok) {
+          corruptos.push({ nombre: entry.name, codigo: res.codigo, error: res.error });
+        } else if (res.duplicado) {
+          duplicados.push({ clave, nombre: res.nombre, sha256: res.sha256, tamano_bytes: res.tamano_bytes });
+        } else {
+          extraidos.push({ clave, nombre: res.nombre, ruta: res.ruta, sha256: res.sha256, tamano_bytes: res.tamano_bytes });
+        }
       }
     };
     walk(tmpExtractDir);
   } finally {
     try { fs.rmSync(tmpExtractDir, { recursive: true, force: true }); } catch (_e) {}
   }
-  return extraidos;
+
+  return { extraidos, duplicados, corruptos, errores };
 }
 
-function extraerPdfsRequeridosDeZip(zipPath, outputDir, codigoContrato) {
+function extraerPdfsDeZip(zipPath, outputDir, codigoContrato, options = {}) {
+  const {
+    hashesVistos = new Map(),
+    minBytes = MIN_PDF_BYTES,
+    requireEof = true
+  } = options;
+
   const extraidos = [];
-  const zip = new PizZip(fs.readFileSync(zipPath));
+  const duplicados = [];
+  const corruptos = [];
+  const errores = [];
+
+  let zip;
+  try {
+    zip = new PizZip(fs.readFileSync(zipPath));
+  } catch (err) {
+    errores.push(`ZIP_CORRUPTO: ${err.message}`);
+    return { extraidos, duplicados, corruptos, errores };
+  }
+
   for (const [entryName, entry] of Object.entries(zip.files)) {
     if (entry.dir) continue;
     const baseName = path.basename(entryName);
     if (!baseName || baseName.startsWith('._') || entryName.includes('__MACOSX/')) continue;
     if (!baseName.toLowerCase().endsWith('.pdf')) continue;
 
-    const normalizado = baseName.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase();
-    const match = FILTROS_DOC_CONTRACTUALES_ZIP.find(f => f.regex.test(normalizado));
-    if (!match) continue;
-    const claveZip = match.clave;
+    const claveZip = clasificarNombreDocumento(baseName);
+    let buffer;
+    try {
+      buffer = entry.asNodeBuffer();
+    } catch (entryErr) {
+      corruptos.push({ nombre: baseName, codigo: 'ARCHIVO_CORRUPTO', error: entryErr.message });
+      continue;
+    }
 
-    const destino = guardarUnicoPath(outputDir, `${codigoContrato}_S5_${claveZip}_${baseName}`);
-    const buffer = entry.asNodeBuffer();
-    fs.writeFileSync(destino, buffer);
-    extraidos.push({
-      clave: claveZip,
-      nombre: path.basename(destino),
-      tamano_bytes: buffer.length
+    const res = guardarPdfConDeduplicacion({
+      buffer,
+      outputDir,
+      nombreArchivo: `${codigoContrato}_S5_${claveZip}_${baseName}`,
+      hashesVistos,
+      minBytes,
+      requireEof
     });
+
+    if (!res.ok) {
+      corruptos.push({ nombre: baseName, codigo: res.codigo, error: res.error });
+    } else if (res.duplicado) {
+      duplicados.push({ clave: claveZip, nombre: res.nombre, sha256: res.sha256, tamano_bytes: res.tamano_bytes });
+    } else {
+      extraidos.push({
+        clave: claveZip,
+        nombre: res.nombre,
+        ruta: res.ruta,
+        sha256: res.sha256,
+        tamano_bytes: res.tamano_bytes
+      });
+    }
   }
-  return extraidos;
+
+  return { extraidos, duplicados, corruptos, errores };
 }
 
-require('dotenv').config();
+function extraerPdfsRequeridosDeZip(zipPath, outputDir, codigoContrato, options = {}) {
+  return extraerPdfsDeZip(zipPath, outputDir, codigoContrato, options).extraidos;
+}
 
-const { conReintentos, esperar } = require('../utils/helpers');
-const { evaluateSecopAccess, isRestrictedEnvironment } = require('../config/integration-controls');
-const { workflowLogger } = require('../utils/logger');
+function esErrorNoReintentablePorDefecto(err) {
+  const msg = String((err && err.message) || err || '');
+  const code = String((err && err.code) || '');
+  return (
+    code === 'HTTP_403' ||
+    code === 'HTTP_401' ||
+    /\bHTTP[_\s-]?403\b|\b403\b|FORBIDDEN|SECOP_HTTP_403|SECOP_MFA_OR_CAPTCHA_REQUIRED|SECOP_AUTH_FAILED/i.test(msg)
+  );
+}
 
-const log = workflowLogger('WF-02');
-const SCREENSHOTS_DIR = path.join(__dirname, '../../screenshots');
+async function ejecutarConReintentoControlado(operacionFn, options = {}) {
+  const {
+    maxIntentos = 2,
+    delayMs = 400,
+    esNoReintentable = esErrorNoReintentablePorDefecto,
+    esperarFn = esperar,
+    onRetry = null
+  } = options;
+
+  let ultimoError = null;
+  for (let intento = 1; intento <= Math.max(1, maxIntentos); intento++) {
+    try {
+      const valor = await operacionFn(intento);
+      return {
+        ok: true,
+        valor,
+        intentos: intento,
+        error: null,
+        codigoError: null
+      };
+    } catch (err) {
+      ultimoError = err;
+      const noReintentable = esNoReintentable(err);
+      if (noReintentable || intento >= maxIntentos) {
+        return {
+          ok: false,
+          valor: null,
+          intentos: intento,
+          error: err.message || String(err),
+          codigoError: err.code || (/\b403\b|HTTP_403/i.test(String(err.message || '')) ? 'HTTP_403' : 'ERROR_DESCARGA')
+        };
+      }
+      if (typeof onRetry === 'function') {
+        onRetry(intento, err);
+      }
+      if (delayMs > 0) {
+        await esperarFn(delayMs * intento);
+      }
+    }
+  }
+
+  return {
+    ok: false,
+    valor: null,
+    intentos: maxIntentos,
+    error: ultimoError ? ultimoError.message : 'Error desconocido',
+    codigoError: (ultimoError && ultimoError.code) || 'ERROR_DESCARGA'
+  };
+}
+
+function crearErrorConCodigo(code, message) {
+  const err = new Error(`${code}: ${message}`);
+  err.code = code;
+  return err;
+}
+
+function evaluarResultadoDescarga({
+  resultadosDescarga = [],
+  documentosEncontrados = 0,
+  documentosDescargados = 0,
+  documentosFallidos = 0,
+  documentosDuplicados = 0,
+  seccionesNoVerificadas = [],
+  seccion5 = null,
+  archivosOriginales = []
+}) {
+  const coberturaNoVerificada = seccionesNoVerificadas.length > 0;
+  const seccion5NoVerificada = Boolean(
+    (seccion5 && !seccion5.verificada) ||
+    seccionesNoVerificadas.some(s => (typeof s === 'string' ? s : s.seccion) === 'SECCION_5')
+  );
+  const cubiertos = documentosDescargados + documentosDuplicados;
+  const descargaParcial = documentosDescargados > 0 && (documentosFallidos > 0 || cubiertos < documentosEncontrados);
+  const exito =
+    documentosDescargados > 0 &&
+    documentosFallidos === 0 &&
+    !coberturaNoVerificada &&
+    !seccion5NoVerificada &&
+    cubiertos >= documentosEncontrados;
+
+  return {
+    exito,
+    resultados: resultadosDescarga,
+    descargasExitosas: documentosDescargados,
+    totalDocumentos: documentosEncontrados,
+    encontrados: documentosEncontrados,
+    descargados: documentosDescargados,
+    fallidos: documentosFallidos,
+    duplicados: documentosDuplicados,
+    descargaParcial,
+    coberturaNoVerificada,
+    seccion5NoVerificada,
+    seccionesNoVerificadas,
+    seccion5,
+    archivosOriginales
+  };
+}
+
+async function esperarSeccion5Segura(workPage, options = {}) {
+  const { waitTimeoutMs = 20000, logger = log } = options;
+  const stepDiv5 = workPage.locator('#stepDiv_5').first();
+
+  if (await stepDiv5.count().catch(() => 0) === 0) {
+    return {
+      disponible: false,
+      contenedorPresente: false,
+      tablaPresente: false,
+      ajaxOk: false,
+      motivo: 'S5_STEP_NO_ENCONTRADO'
+    };
+  }
+
+  const resp5Promise = typeof workPage.waitForResponse === 'function'
+    ? workPage.waitForResponse(r => r.url().includes('StepManagerGoToStep') && r.status() === 200, { timeout: waitTimeoutMs }).catch(() => null)
+    : Promise.resolve(null);
+
+  await stepDiv5.click({ force: true });
+  const r5 = await resp5Promise;
+
+  const contenedorLoc = workPage.locator('#stphStepsPlaceHolder_stpContractDocumentStep').first();
+  const tablaLoc = workPage.locator('#grdContractDocument_tbl').first();
+
+  const contenedorPresente = await contenedorLoc
+    .waitFor({ state: 'visible', timeout: waitTimeoutMs })
+    .then(() => true)
+    .catch(() => false);
+
+  const tablaPresente = await tablaLoc
+    .waitFor({ state: 'attached', timeout: Math.min(waitTimeoutMs, 10000) })
+    .then(() => true)
+    .catch(() => false);
+
+  const s5Class = await stepDiv5.getAttribute('class').catch(() => '');
+  logger.info(
+    `Sección 5 estado carga: ajax=${Boolean(r5)}, contenedor=${contenedorPresente}, tabla=${tablaPresente}, class="${s5Class}".`
+  );
+
+  if (!contenedorPresente && !tablaPresente) {
+    return {
+      disponible: false,
+      contenedorPresente: false,
+      tablaPresente: false,
+      ajaxOk: Boolean(r5),
+      motivo: 'S5_ESTRUCTURA_NO_DETECTADA'
+    };
+  }
+
+  return {
+    disponible: true,
+    contenedorPresente,
+    tablaPresente,
+    ajaxOk: Boolean(r5),
+    motivo: null
+  };
+}
+
+async function descubrirYDescargarSeccion5({
+  workPage,
+  outputDir,
+  codigoContrato,
+  hashesVistos,
+  hashesOriginales,
+  resultadosDescarga,
+  archivosOriginales,
+  screenshotsDir = SCREENSHOTS_DIR,
+  logger = log,
+  waitTimeoutMs = 20000,
+  downloadTimeoutMs = 60000,
+  maxIntentos = 2,
+  delayMs = 400,
+  esperarFn = esperar,
+  execUnar = null,
+  minBytes = MIN_PDF_BYTES,
+  requireEof = true
+}) {
+  const resumenS5 = {
+    estado: 'NO_VERIFICADA',
+    verificada: false,
+    motivo: null,
+    encontrados: 0,
+    descargados: 0,
+    fallidos: 0,
+    duplicados: 0
+  };
+
+  const carga = await esperarSeccion5Segura(workPage, { waitTimeoutMs, logger });
+  if (!carga.disponible) {
+    resumenS5.motivo = carga.motivo;
+    logger.warn(`Sección 5 no verificable (${carga.motivo}). Se registra como cobertura no verificada.`);
+    try {
+      if (typeof workPage.content === 'function') {
+        fs.mkdirSync(screenshotsDir, { recursive: true });
+        fs.writeFileSync(path.join(screenshotsDir, 'secop_s5_debug.html'), await workPage.content());
+      }
+    } catch (_e) {}
+    return resumenS5;
+  }
+
+  const framesList = typeof workPage.frames === 'function'
+    ? [workPage, ...workPage.frames().filter(f => typeof workPage.mainFrame !== 'function' || f !== workPage.mainFrame())]
+    : [workPage];
+
+  const vistosS5 = new Set();
+
+  for (const frameS5 of framesList) {
+    const tablaEnFrame = frameS5.locator('#grdContractDocument_tbl');
+    const tieneTablaEnFrame = (await tablaEnFrame.count().catch(() => 0)) > 0;
+    const selectorControles = 'a, button, span[onclick], input[type="button"], [id*="Download"], [onclick*="Download"], [onclick*="download"]';
+
+    const scopeLocator = tieneTablaEnFrame
+      ? tablaEnFrame.locator(selectorControles)
+      : frameS5.locator(`#stphStepsPlaceHolder_stpContractDocumentStep ${selectorControles}, ${selectorControles}`);
+
+    const totalLinksS5 = await scopeLocator.count().catch(() => 0);
+
+    for (let i = 0; i < totalLinksS5; i++) {
+      const link = scopeLocator.nth(i);
+      const visible = await link.isVisible().catch(() => false);
+      if (!visible) continue;
+
+      const rawText = (
+        (await link.innerText().catch(() => '')) ||
+        (await link.textContent().catch(() => '')) ||
+        (await link.getAttribute('title').catch(() => '')) ||
+        ''
+      ).replace(/\s+/g, ' ').trim();
+
+      const meta = {
+        text: rawText,
+        title: (await link.getAttribute('title').catch(() => '')) || '',
+        id: (await link.getAttribute('id').catch(() => '')) || '',
+        onclick: (await link.getAttribute('onclick').catch(() => '')) || '',
+        href: (await link.getAttribute('href').catch(() => '')) || ''
+      };
+
+      if (!esCandidatoDescargaS5(meta, tieneTablaEnFrame)) continue;
+
+      const claveDom = meta.id || meta.onclick || meta.href || normalizarTexto(rawText || meta.title).toUpperCase();
+      if (!claveDom || vistosS5.has(claveDom)) continue;
+      vistosS5.add(claveDom);
+
+      const etiqueta = rawText || meta.title || meta.id || `S5_Doc_${resumenS5.encontrados + 1}`;
+      resumenS5.encontrados++;
+      logger.info(`Sección 5: descargando "${etiqueta}"...`);
+
+      const intentoRes = await ejecutarConReintentoControlado(async () => {
+        const dlPromise = workPage.waitForEvent('download', { timeout: downloadTimeoutMs });
+        await link.click({ force: true });
+        const dl = await dlPromise;
+        if (!dl) {
+          throw crearErrorConCodigo('DESCARGA_NO_VERIFICADA', `Sin evento de descarga para "${etiqueta}"`);
+        }
+
+        const suggested = sanitizarNombreArchivo(
+          (typeof dl.suggestedFilename === 'function' ? dl.suggestedFilename() : '') || etiqueta,
+          `S5_Doc_${resumenS5.encontrados}.pdf`
+        );
+        const tmpFile = guardarUnicoPath(outputDir, `_tmp_${codigoContrato}_${suggested}`);
+        try {
+          await dl.saveAs(tmpFile);
+          if (!fs.existsSync(tmpFile)) {
+            throw crearErrorConCodigo('DESCARGA_NO_VERIFICADA', `Archivo no guardado para "${suggested}"`);
+          }
+          const buffer = fs.readFileSync(tmpFile);
+          return { suggested, buffer };
+        } finally {
+          try { if (fs.existsSync(tmpFile)) fs.unlinkSync(tmpFile); } catch (_e) {}
+        }
+      }, {
+        maxIntentos,
+        delayMs,
+        esperarFn,
+        onRetry: (n, err) => logger.warn(`Sección 5 reintento ${n} para "${etiqueta}": ${err.message}`)
+      });
+
+      if (!intentoRes.ok) {
+        logger.error(`Error descargando "${etiqueta}" en Sección 5: ${intentoRes.error}`);
+        resumenS5.fallidos++;
+        resultadosDescarga.push({
+          indice: `S5-${resumenS5.encontrados}`,
+          nombre: etiqueta,
+          tamano_bytes: 0,
+          exito: false,
+          error: intentoRes.error,
+          codigoError: intentoRes.codigoError,
+          intentos: intentoRes.intentos
+        });
+        continue;
+      }
+
+      const { suggested, buffer } = intentoRes.valor;
+      const normSuggested = normalizarTexto(suggested);
+      const normEtiqueta = normalizarTexto(etiqueta);
+      const esRar7z = /\.(?:rar|7z)$/i.test(normSuggested) || /\.(?:rar|7z)$/i.test(normEtiqueta);
+      const esZip =
+        !esRar7z &&
+        (normSuggested.toLowerCase().endsWith('.zip') ||
+          /documentos?\s+(?:contractuales|del\s+proceso|precontractuales)|\.zip$/i.test(normEtiqueta));
+
+      if (esRar7z || esZip) {
+        const original = conservarArchivoOriginal({
+          buffer,
+          outputDir,
+          codigoContrato,
+          seccion: 'S5',
+          nombreOriginal: suggested,
+          hashesOriginales
+        });
+        archivosOriginales.push({
+          seccion: 'SECCION_5',
+          nombre: original.nombre,
+          ruta: original.ruta,
+          sha256: original.sha256,
+          tamano_bytes: original.tamano_bytes
+        });
+
+        const extraccion = esRar7z
+          ? extraerPdfsDeArchivoComprimido(original.ruta, outputDir, codigoContrato, { hashesVistos, execUnar, minBytes, requireEof })
+          : extraerPdfsDeZip(original.ruta, outputDir, codigoContrato, { hashesVistos, minBytes, requireEof });
+
+        logger.info(
+          `Sección 5 ${esRar7z ? 'RAR/7z' : 'ZIP'} "${suggested}": ${extraccion.extraidos.length} extraído(s), ${extraccion.duplicados.length} duplicado(s) SHA-256, ${extraccion.corruptos.length} corrupto(s).`
+        );
+
+        for (const item of extraccion.extraidos) {
+          resumenS5.descargados++;
+          resultadosDescarga.push({
+            indice: `S5-${item.clave}`,
+            nombre: item.nombre,
+            tamano_bytes: item.tamano_bytes,
+            sha256: item.sha256,
+            exito: true,
+            duplicado: false,
+            error: null
+          });
+        }
+
+        for (const dup of extraccion.duplicados) {
+          resumenS5.duplicados++;
+          resultadosDescarga.push({
+            indice: `S5-${dup.clave}`,
+            nombre: dup.nombre,
+            tamano_bytes: dup.tamano_bytes,
+            sha256: dup.sha256,
+            exito: true,
+            duplicado: true,
+            error: null
+          });
+        }
+
+        for (const corr of extraccion.corruptos) {
+          resumenS5.fallidos++;
+          resultadosDescarga.push({
+            indice: 'S5-CORRUPTO',
+            nombre: corr.nombre,
+            tamano_bytes: 0,
+            exito: false,
+            error: `${corr.codigo}: ${corr.error}`,
+            codigoError: corr.codigo
+          });
+        }
+
+        if (extraccion.extraidos.length === 0 && extraccion.duplicados.length === 0 && extraccion.corruptos.length === 0) {
+          resumenS5.fallidos++;
+          const motivoComp = extraccion.errores.join('; ') || 'Archivo comprimido sin PDFs válidos';
+          resultadosDescarga.push({
+            indice: `S5-${resumenS5.encontrados}`,
+            nombre: suggested,
+            tamano_bytes: 0,
+            exito: false,
+            error: motivoComp,
+            codigoError: 'ARCHIVO_CORRUPTO'
+          });
+        }
+      } else {
+        const claveS5 = clasificarNombreDocumento(suggested || etiqueta);
+        const nombreFinal = `${codigoContrato}_S5_${claveS5}_${suggested}`;
+        const guardado = guardarPdfConDeduplicacion({
+          buffer,
+          outputDir,
+          nombreArchivo: nombreFinal,
+          hashesVistos,
+          minBytes,
+          requireEof
+        });
+
+        if (!guardado.ok) {
+          resumenS5.fallidos++;
+          logger.warn(`Sección 5 "${suggested}" rechazado (${guardado.codigo}): ${guardado.error}`);
+          resultadosDescarga.push({
+            indice: `S5-${claveS5}`,
+            nombre: suggested,
+            tamano_bytes: 0,
+            exito: false,
+            error: `${guardado.codigo}: ${guardado.error}`,
+            codigoError: guardado.codigo,
+            intentos: intentoRes.intentos
+          });
+        } else if (guardado.duplicado) {
+          resumenS5.duplicados++;
+          logger.info(`Sección 5 duplicado SHA-256 omitido: "${suggested}" -> ya existe como ${guardado.nombre}`);
+          resultadosDescarga.push({
+            indice: `S5-${claveS5}`,
+            nombre: guardado.nombre,
+            tamano_bytes: guardado.tamano_bytes,
+            sha256: guardado.sha256,
+            exito: true,
+            duplicado: true,
+            error: null
+          });
+        } else {
+          resumenS5.descargados++;
+          archivosOriginales.push({
+            seccion: 'SECCION_5',
+            nombre: guardado.nombre,
+            ruta: guardado.ruta,
+            sha256: guardado.sha256,
+            tamano_bytes: guardado.tamano_bytes
+          });
+          logger.info(`Sección 5 descargado (${claveS5}): ${guardado.nombre} (${guardado.tamano_bytes} bytes)`);
+          resultadosDescarga.push({
+            indice: `S5-${claveS5}`,
+            nombre: guardado.nombre,
+            tamano_bytes: guardado.tamano_bytes,
+            sha256: guardado.sha256,
+            exito: true,
+            duplicado: false,
+            error: null,
+            intentos: intentoRes.intentos
+          });
+        }
+      }
+    }
+  }
+
+  if (resumenS5.encontrados === 0) {
+    resumenS5.estado = carga.tablaPresente ? 'VERIFICADA_VACIA' : 'NO_VERIFICADA';
+    resumenS5.verificada = false;
+    resumenS5.motivo = carga.tablaPresente ? 'S5_TABLA_VACIA' : 'S5_SIN_DOCUMENTOS_DETECTADOS';
+    logger.warn(`Sección 5 sin documentos descargables (${resumenS5.motivo}). Registrada como cobertura no verificada.`);
+    try {
+      if (typeof workPage.content === 'function') {
+        fs.mkdirSync(screenshotsDir, { recursive: true });
+        fs.writeFileSync(path.join(screenshotsDir, 'secop_s5_debug.html'), await workPage.content());
+      }
+    } catch (_e) {}
+  } else {
+    resumenS5.estado = 'VERIFICADA_CON_DOCUMENTOS';
+    resumenS5.verificada = true;
+    resumenS5.motivo = null;
+  }
+
+  return resumenS5;
+}
+
+async function intentarDescargarAdjuntoPago({
+  workPage,
+  invFrame,
+  btn,
+  meta,
+  pIdx,
+  j,
+  rowDocName,
+  logger = log
+}) {
+  const rawFrameNow = typeof workPage.frames === 'function'
+    ? workPage.frames().find(f => f.name() === 'ContractInvoiceId_iframe' || /ContractInvoiceEdit/i.test(f.url()))
+    : null;
+  const frameBaseUrl = rawFrameNow ? rawFrameNow.url() : (typeof workPage.url === 'function' ? workPage.url() : 'https://community.secop.gov.co/');
+  const fallbackName = sanitizarNombreArchivo((rowDocName || '').trim(), `Pago_${pIdx + 1}_Doc_${j + 1}.pdf`);
+
+  let http403Detectado = false;
+  let ultimoErrorHttp = null;
+
+  const cleanOnclick = (meta.onclick || '').replace(/'\s*\+\s*'/g, '').replace(/"\s*\+\s*"/g, '');
+  const urlMatch0 = (cleanOnclick + ' ' + (meta.href || '')).match(/(?:https?:\/\/[^'"\s),]+|\/[A-Za-z0-9_\/-]*Download[^'"\s),]*)/i);
+
+  if (urlMatch0 && workPage.context && typeof workPage.context === 'function') {
+    const targetUrl0 = urlMatch0[0].startsWith('http') ? urlMatch0[0] : new URL(urlMatch0[0], frameBaseUrl).toString();
+    logger.info(`Plan de Pagos (Pago #${pIdx + 1}) descarga autenticada: ${targetUrl0.slice(0, 160)}`);
+    const reqHeaders = { Referer: frameBaseUrl, 'X-Requested-With': 'XMLHttpRequest' };
+    const ctxRequest = workPage.context().request;
+
+    if (ctxRequest) {
+      for (const method of ['get', 'post']) {
+        if (typeof ctxRequest[method] !== 'function') continue;
+        const resp0 = await ctxRequest[method](targetUrl0, { headers: reqHeaders }).catch(() => null);
+        if (!resp0) continue;
+
+        const st = resp0.status();
+        const headers0 = typeof resp0.headers === 'function' ? resp0.headers() : {};
+        const ct = (headers0['content-type'] || '').toLowerCase();
+        const cl = parseInt(headers0['content-length'] || '0', 10) || null;
+
+        if (st === 403) {
+          http403Detectado = true;
+          ultimoErrorHttp = `HTTP 403 en ${method.toUpperCase()} ${targetUrl0.slice(0, 120)}`;
+          logger.warn(`Plan de Pagos (Pago #${pIdx + 1}) ${ultimoErrorHttp}`);
+          continue;
+        }
+        if (st >= 400) {
+          ultimoErrorHttp = `HTTP ${st} en ${method.toUpperCase()}`;
+          continue;
+        }
+
+        const buf0 = await resp0.body().catch(() => Buffer.alloc(0));
+        logger.info(`Plan de Pagos (Pago #${pIdx + 1}) ${method.toUpperCase()} status=${st} ct="${ct}" bytes=${buf0.length}`);
+        if (resp0.ok() && buf0.length > 0 && (ct.includes('pdf') || ct.includes('octet-stream') || buf0.subarray(0, 5).toString('ascii') === '%PDF-')) {
+          const cd0 = headers0['content-disposition'] || '';
+          const mFn0 = cd0.match(/filename\*?=(?:UTF-8''|")?([^";\r\n]+)/i);
+          const orig0 = sanitizarNombreArchivo(mFn0 ? decodeURIComponent(mFn0[1].replace(/"/g, '')) : fallbackName, fallbackName);
+          return { buffer: buf0, filename: orig0, expectedContentLength: cl };
+        }
+      }
+    }
+
+    if (http403Detectado) {
+      throw crearErrorConCodigo('HTTP_403', ultimoErrorHttp || 'Acceso denegado (403) al descargar adjunto del Plan de Pagos');
+    }
+
+    if (rawFrameNow && typeof rawFrameNow.evaluate === 'function') {
+      const b64 = await rawFrameNow.evaluate(async (u) => {
+        const toB64 = (bytes) => {
+          let bin = '';
+          const chunk = 0x8000;
+          for (let k = 0; k < bytes.length; k += chunk) {
+            bin += String.fromCharCode.apply(null, bytes.subarray(k, k + chunk));
+          }
+          return btoa(bin);
+        };
+        try {
+          let r = await fetch(u, { credentials: 'include' });
+          let ab = await r.arrayBuffer();
+          let bytes = new Uint8Array(ab);
+          let ct = r.headers.get('content-type') || '';
+          let cd = r.headers.get('content-disposition') || '';
+          let cl = parseInt(r.headers.get('content-length') || '0', 10) || 0;
+          let snippet = '';
+          let nextUrl = '';
+
+          if (r.status === 403) {
+            return { status: 403, ct, cd, cl, len: bytes.length, snippet: '', nextUrl: '', b64: '' };
+          }
+
+          if (bytes.length > 0 && bytes.length < 4096 && !/pdf|octet-stream/i.test(ct)) {
+            snippet = new TextDecoder('utf-8').decode(bytes).replace(/\s+/g, ' ').trim();
+            const mUrl = snippet.match(/(?:https?:\/\/[^'"\s<>()]+|\/[A-Za-z0-9_\/-]+\?[^'"\s<>()]+)/i);
+            if (mUrl) {
+              nextUrl = mUrl[0].replace(/&amp;/g, '&');
+              const absNext = nextUrl.startsWith('http') ? nextUrl : new URL(nextUrl, window.location.href).toString();
+              r = await fetch(absNext, { credentials: 'include' });
+              ab = await r.arrayBuffer();
+              bytes = new Uint8Array(ab);
+              ct = r.headers.get('content-type') || '';
+              cd = r.headers.get('content-disposition') || '';
+              cl = parseInt(r.headers.get('content-length') || '0', 10) || 0;
+            }
+          }
+
+          return {
+            status: r.status,
+            ct,
+            cd,
+            cl,
+            len: bytes.length,
+            snippet: snippet.slice(0, 350),
+            nextUrl: nextUrl.slice(0, 200),
+            b64: bytes.length > 0 ? toB64(bytes) : ''
+          };
+        } catch (e) {
+          return { error: e.message };
+        }
+      }, targetUrl0).catch(() => null);
+
+      if (b64 && !b64.error) {
+        if (b64.status === 403) {
+          throw crearErrorConCodigo('HTTP_403', `Acceso denegado (403) en iframe-fetch para Pago #${pIdx + 1}`);
+        }
+        if (b64.len > 0 && b64.b64) {
+          const bufF = Buffer.from(b64.b64, 'base64');
+          const mFnF = (b64.cd || '').match(/filename\*?=(?:UTF-8''|")?([^";\r\n]+)/i);
+          const origF = sanitizarNombreArchivo(mFnF ? decodeURIComponent(mFnF[1].replace(/"/g, '')) : fallbackName, fallbackName);
+          return { buffer: bufF, filename: origF, expectedContentLength: b64.cl || null };
+        }
+      }
+    }
+  }
+
+  const dlPromise = typeof workPage.waitForEvent === 'function'
+    ? workPage.waitForEvent('download', { timeout: 15000 }).catch(() => null)
+    : Promise.resolve(null);
+  const popupPromise = workPage.context && typeof workPage.context === 'function' && typeof workPage.context().waitForEvent === 'function'
+    ? workPage.context().waitForEvent('page', { timeout: 15000 }).catch(() => null)
+    : Promise.resolve(null);
+  const pdfRespPromise = typeof workPage.waitForResponse === 'function'
+    ? workPage.waitForResponse(r => {
+        const headers = typeof r.headers === 'function' ? r.headers() : {};
+        const ct = (headers['content-type'] || '').toLowerCase();
+        const cd = (headers['content-disposition'] || '').toLowerCase();
+        return r.status() === 403 || (r.status() === 200 && (ct.includes('pdf') || ct.includes('octet-stream') || cd.includes('attachment') || cd.includes('.pdf')));
+      }, { timeout: 15000 }).catch(() => null)
+    : Promise.resolve(null);
+
+  if (typeof btn.click === 'function') {
+    await btn.click({ timeout: 10000 });
+  }
+
+  const race = await Promise.race([
+    dlPromise.then(v => (v ? { kind: 'download', val: v } : null)),
+    popupPromise.then(v => (v ? { kind: 'popup', val: v } : null)),
+    pdfRespPromise.then(v => (v ? { kind: 'response', val: v } : null))
+  ]);
+
+  if (race && race.kind === 'download') {
+    const dl = race.val;
+    const orig = sanitizarNombreArchivo((typeof dl.suggestedFilename === 'function' ? dl.suggestedFilename() : '') || fallbackName, fallbackName);
+    const tmpFile = path.join(os.tmpdir(), `_secop_pago_${Date.now()}_${Math.random().toString(16).slice(2)}_${orig}`);
+    try {
+      await dl.saveAs(tmpFile);
+      const buf = fs.existsSync(tmpFile) ? fs.readFileSync(tmpFile) : Buffer.alloc(0);
+      return { buffer: buf, filename: orig, expectedContentLength: null };
+    } finally {
+      try { if (fs.existsSync(tmpFile)) fs.unlinkSync(tmpFile); } catch (_e) {}
+    }
+  }
+
+  if (race && race.kind === 'popup') {
+    const pop = race.val;
+    try {
+      const popDl = await pop.waitForEvent('download', { timeout: 12000 }).catch(() => null);
+      if (popDl) {
+        const orig = sanitizarNombreArchivo(popDl.suggestedFilename() || fallbackName, fallbackName);
+        const tmpFile = path.join(os.tmpdir(), `_secop_pop_${Date.now()}_${Math.random().toString(16).slice(2)}_${orig}`);
+        try {
+          await popDl.saveAs(tmpFile);
+          const buf = fs.existsSync(tmpFile) ? fs.readFileSync(tmpFile) : Buffer.alloc(0);
+          return { buffer: buf, filename: orig, expectedContentLength: null };
+        } finally {
+          try { if (fs.existsSync(tmpFile)) fs.unlinkSync(tmpFile); } catch (_e) {}
+        }
+      }
+      await pop.waitForLoadState('domcontentloaded', { timeout: 10000 }).catch(() => null);
+      const popUrl = pop.url();
+      if (popUrl && !popUrl.startsWith('about:')) {
+        const resp = await workPage.context().request.get(popUrl).catch(() => null);
+        if (resp) {
+          if (resp.status() === 403) {
+            throw crearErrorConCodigo('HTTP_403', 'Acceso denegado (403) en popup de Plan de Pagos');
+          }
+          if (resp.ok()) {
+            const headers = resp.headers();
+            const cl = parseInt(headers['content-length'] || '0', 10) || null;
+            const buf = await resp.body();
+            const cd = headers['content-disposition'] || '';
+            const mFn = cd.match(/filename\*?=(?:UTF-8''|")?([^";\r\n]+)/i);
+            const orig = sanitizarNombreArchivo(mFn ? decodeURIComponent(mFn[1].replace(/"/g, '')) : fallbackName, fallbackName);
+            return { buffer: buf, filename: orig, expectedContentLength: cl };
+          }
+        }
+      }
+    } finally {
+      await pop.close().catch(() => {});
+    }
+  }
+
+  if (race && race.kind === 'response') {
+    const resp = race.val;
+    if (resp.status() === 403) {
+      throw crearErrorConCodigo('HTTP_403', `Acceso denegado (403) al descargar adjunto de Pago #${pIdx + 1}`);
+    }
+    const headers = typeof resp.headers === 'function' ? resp.headers() : {};
+    const cl = parseInt(headers['content-length'] || '0', 10) || null;
+    const buf = await resp.body().catch(() => Buffer.alloc(0));
+    const cd = headers['content-disposition'] || '';
+    const mFn = cd.match(/filename\*?=(?:UTF-8''|")?([^";\r\n]+)/i);
+    const orig = sanitizarNombreArchivo(mFn ? decodeURIComponent(mFn[1].replace(/"/g, '')) : fallbackName, fallbackName);
+    return { buffer: buf, filename: orig, expectedContentLength: cl };
+  }
+
+  throw crearErrorConCodigo('DESCARGA_NO_VERIFICADA', ultimoErrorHttp || `Plan de Pagos (Pago #${pIdx + 1}) enlace[${j}] no produjo PDF`);
+}
+
+async function descargarPlanDePagos({
+  workPage,
+  outputDir,
+  codigoContrato,
+  hashesVistos,
+  resultadosDescarga,
+  archivosDescargados,
+  archivosOriginales,
+  screenshotsDir = SCREENSHOTS_DIR,
+  logger = log,
+  maxIntentos = 2,
+  delayMs = 400,
+  esperarFn = esperar,
+  minBytes = MIN_PDF_BYTES,
+  requireEof = true
+}) {
+  const resumenPagos = {
+    pagosDetectados: 0,
+    encontrados: 0,
+    descargados: 0,
+    fallidos: 0,
+    duplicados: 0
+  };
+
+  const invoiceLinks = workPage.locator('[id^="lnkInvoiceDetailLinkGen_"]');
+  const totalPagos = await invoiceLinks.count().catch(() => 0);
+  resumenPagos.pagosDetectados = totalPagos;
+  if (totalPagos === 0) return resumenPagos;
+
+  logger.info(`Sección 7 Plan de Pagos: ${totalPagos} pago(s) encontrados. Inspeccionando Detalle del pago...`);
+
+  for (let pIdx = 0; pIdx < totalPagos; pIdx++) {
+    const detLink = workPage.locator(`#lnkInvoiceDetailLinkGen_${pIdx}`).first();
+    if ((await detLink.count().catch(() => 0)) === 0) continue;
+
+    logger.info(`Plan de Pagos: abriendo Detalle de Pago #${pIdx + 1}...`);
+    await detLink.click({ force: true }).catch(() => {});
+
+    const iframeLoc = workPage.locator('#ContractInvoiceId_iframe').first();
+    await iframeLoc.waitFor({ state: 'visible', timeout: 15000 }).catch(() => null);
+    if (typeof workPage.waitForTimeout === 'function') {
+      await workPage.waitForTimeout(2500);
+    }
+
+    const invFrame = workPage.frameLocator('#ContractInvoiceId_iframe');
+    const dlBtns = invFrame.locator('a:has-text("Descargar"), a[title*="Descargar"], button:has-text("Descargar"), input[value*="Descargar"]');
+    await dlBtns.first().waitFor({ state: 'visible', timeout: 10000 }).catch(() => null);
+
+    const cnt = await dlBtns.count().catch(() => 0);
+    logger.info(`Plan de Pagos (Pago #${pIdx + 1}): ${cnt} enlace(s) "Descargar" encontrados en #ContractInvoiceId_iframe.`);
+
+    let descargadosPago = 0;
+    for (let j = 0; j < cnt; j++) {
+      const btn = dlBtns.nth(j);
+      const meta = await btn.evaluate(el => ({
+        tag: el.tagName,
+        id: el.id || '',
+        txt: (el.innerText || el.value || '').trim().slice(0, 60),
+        title: el.getAttribute('title') || '',
+        href: el.getAttribute('href') || '',
+        onclick: (el.getAttribute('onclick') || '').slice(0, 260),
+        visible: !!(el.offsetWidth || el.offsetHeight || (el.getClientRects && el.getClientRects().length))
+      })).catch(() => ({}));
+
+      logger.info(`Plan de Pagos (Pago #${pIdx + 1}) enlace[${j}]: ${JSON.stringify(meta)}`);
+      if (!meta.visible) continue;
+      if (!esControlSoloLectura(meta)) {
+        logger.warn(`Plan de Pagos (Pago #${pIdx + 1}) enlace[${j}] omitido por política de solo lectura.`);
+        continue;
+      }
+
+      resumenPagos.encontrados++;
+      const rowDocName = await invFrame.locator(`#spnSupplierDocumentNameValue_${j}`).innerText().catch(() => '');
+      const nombreEsperado = sanitizarNombreArchivo((rowDocName || '').trim(), `Pago_${pIdx + 1}_Doc_${j + 1}.pdf`);
+
+      const intentoRes = await ejecutarConReintentoControlado(async () => {
+        if (typeof btn.scrollIntoViewIfNeeded === 'function') {
+          await btn.scrollIntoViewIfNeeded().catch(() => {});
+        }
+        const descarga = await intentarDescargarAdjuntoPago({
+          workPage,
+          invFrame,
+          btn,
+          meta,
+          pIdx,
+          j,
+          rowDocName,
+          logger
+        });
+
+        const guardado = guardarPdfConDeduplicacion({
+          buffer: descarga.buffer,
+          outputDir,
+          nombreArchivo: `${codigoContrato}_PAGO${pIdx + 1}_${descarga.filename}`,
+          hashesVistos,
+          expectedContentLength: descarga.expectedContentLength,
+          minBytes,
+          requireEof
+        });
+
+        if (!guardado.ok) {
+          throw crearErrorConCodigo(guardado.codigo, guardado.error);
+        }
+        return guardado;
+      }, {
+        maxIntentos,
+        delayMs,
+        esperarFn,
+        onRetry: (n, err) => logger.warn(`Plan de Pagos (Pago #${pIdx + 1}) enlace[${j}] reintento ${n}: ${err.message}`)
+      });
+
+      if (intentoRes.ok) {
+        const guardado = intentoRes.valor;
+        if (guardado.duplicado) {
+          resumenPagos.duplicados++;
+          descargadosPago++;
+          resultadosDescarga.push({
+            indice: `PAGO-${pIdx + 1}-${j}`,
+            nombre: guardado.nombre,
+            tamano_bytes: guardado.tamano_bytes,
+            sha256: guardado.sha256,
+            exito: true,
+            duplicado: true,
+            error: null,
+            intentos: intentoRes.intentos
+          });
+          logger.info(`Plan de Pagos (Pago #${pIdx + 1}) duplicado SHA-256 omitido: ${guardado.nombre}`);
+        } else {
+          resumenPagos.descargados++;
+          descargadosPago++;
+          archivosDescargados.push({
+            nombre: guardado.nombre,
+            ruta: guardado.ruta,
+            tamano: guardado.tamano_bytes,
+            sha256: guardado.sha256,
+            seccion: 'PLAN_DE_PAGOS'
+          });
+          archivosOriginales.push({
+            seccion: 'PLAN_DE_PAGOS',
+            nombre: guardado.nombre,
+            ruta: guardado.ruta,
+            sha256: guardado.sha256,
+            tamano_bytes: guardado.tamano_bytes
+          });
+          resultadosDescarga.push({
+            indice: `PAGO-${pIdx + 1}-${j}`,
+            nombre: guardado.nombre,
+            tamano_bytes: guardado.tamano_bytes,
+            sha256: guardado.sha256,
+            exito: true,
+            duplicado: false,
+            error: null,
+            intentos: intentoRes.intentos
+          });
+          logger.info(`Plan de Pagos (Pago #${pIdx + 1}) descargado: ${guardado.nombre} (${guardado.tamano_bytes} bytes)`);
+        }
+      } else {
+        resumenPagos.fallidos++;
+        resultadosDescarga.push({
+          indice: `PAGO-${pIdx + 1}-${j}`,
+          nombre: nombreEsperado,
+          tamano_bytes: 0,
+          exito: false,
+          error: intentoRes.error,
+          codigoError: intentoRes.codigoError,
+          intentos: intentoRes.intentos
+        });
+        logger.warn(`Plan de Pagos (Pago #${pIdx + 1}) enlace[${j}] falló tras ${intentoRes.intentos} intento(s): ${intentoRes.error}`);
+      }
+    }
+
+    if (descargadosPago === 0 && typeof workPage.frames === 'function') {
+      const rawFrame = workPage.frames().find(f => f.name() === 'ContractInvoiceId_iframe' || /Invoice/i.test(f.url()));
+      if (rawFrame) {
+        const fHtml = await rawFrame.content().catch(() => '');
+        if (fHtml) {
+          try {
+            const diagDir = process.env.SCREENSHOTS_PATH || screenshotsDir;
+            fs.mkdirSync(diagDir, { recursive: true });
+            fs.writeFileSync(path.join(diagDir, 'secop_pago_iframe.html'), fHtml);
+          } catch (_e) {}
+        }
+      }
+    }
+
+    const closeBtn = workPage.locator('#ContractInvoiceId_close, .ui-dialog-titlebar-close, button[title="Close"], button[title="Cerrar"]').first();
+    if ((await closeBtn.count().catch(() => 0)) > 0) {
+      await closeBtn.click({ force: true }).catch(() => {});
+    } else if (workPage.keyboard && typeof workPage.keyboard.press === 'function') {
+      await workPage.keyboard.press('Escape').catch(() => {});
+    }
+    if (typeof workPage.waitForTimeout === 'function') {
+      await workPage.waitForTimeout(1000);
+    }
+  }
+
+  return resumenPagos;
+}
 
 async function detectarBloqueoAutenticacionSecop(page) {
   const resultado = await page.evaluate(() => {
     const visible = el => {
       const style = window.getComputedStyle(el);
       const rect = el.getBoundingClientRect();
-      return style.display !== "none" &&
-        style.visibility !== "hidden" &&
+      return style.display !== 'none' &&
+        style.visibility !== 'hidden' &&
         rect.width > 0 &&
         rect.height > 0;
     };
 
     const texto = Array.from(
-      document.querySelectorAll("div, span, p, label, h1, h2, h3")
+      document.querySelectorAll('div, span, p, label, h1, h2, h3')
     )
       .filter(visible)
-      .map(el => (el.innerText || "").trim())
+      .map(el => (el.innerText || '').trim())
       .filter(t => t.length > 0 && t.length < 250)
-      .join(" ")
+      .join(' ')
       .toLowerCase();
 
     const desafio = Array.from(
       document.querySelectorAll(
-        "iframe[src*=recaptcha], iframe[src*=hcaptcha], iframe[src*=turnstile], .g-recaptcha, .h-captcha, .cf-turnstile"
+        'iframe[src*=recaptcha], iframe[src*=hcaptcha], iframe[src*=turnstile], .g-recaptcha, .h-captcha, .cf-turnstile'
       )
     ).some(visible);
 
     const mfa = /introduzca el c[oó]digo de verificaci[oó]n|ingrese el c[oó]digo de verificaci[oó]n|c[oó]digo de autenticaci[oó]n|verificaci[oó]n en dos pasos|autenticaci[oó]n de dos factores/i.test(texto);
-
     const captcha = /resuelva el captcha|complete el captcha|verifique que es humano|marque la casilla no soy un robot/i.test(texto);
-
     const authFailed = /usuario o contrase[nñ]a incorrect|credenciales inv[aá]lidas|cuenta bloqueada|invalid username or password/i.test(texto);
 
     return { desafio, mfa, captcha, authFailed };
@@ -158,31 +1361,21 @@ async function detectarBloqueoAutenticacionSecop(page) {
 
   if (resultado.mfa || resultado.captcha) {
     return {
-      tipo: "SECOP_MFA_OR_CAPTCHA_REQUIRED",
-      detalle: "SECOP II requiere verificacion humana. No se intenta evadir el control."
+      tipo: 'SECOP_MFA_OR_CAPTCHA_REQUIRED',
+      detalle: 'SECOP II requiere verificacion humana. No se intenta evadir el control.'
     };
   }
 
   if (resultado.authFailed) {
     return {
-      tipo: "SECOP_AUTH_FAILED",
-      detalle: "SECOP II rechazo las credenciales o bloqueo la cuenta."
+      tipo: 'SECOP_AUTH_FAILED',
+      detalle: 'SECOP II rechazo las credenciales o bloqueo la cuenta.'
     };
   }
 
   return null;
 }
 
-/**
- * Descarga los documentos requeridos desde SECOP II.
- *
- * @param {string} codigoContrato - Código del contrato a buscar
- * @param {string} outputDir - Directorio donde guardar los PDFs
- * @param {Object} options - Opciones adicionales
- * @param {boolean} options.headless - Ejecutar en modo headless (default: true)
- * @param {number} options.timeout - Timeout en ms para operaciones (default: 60000)
- * @returns {Promise<Object>} Rutas de los archivos descargados
- */
 async function descargarDocumentosSecop(codigoContrato, outputDir, options = {}) {
   const secopAccess = evaluateSecopAccess();
   if (!secopAccess.allowed || process.env.SIMULATION_MODE === 'true') {
@@ -204,7 +1397,6 @@ async function descargarDocumentosSecop(codigoContrato, outputDir, options = {})
   const defaultHeadless = process.env.SECOP_HEADLESS !== 'false';
   const { headless = defaultHeadless, timeout = defaultTimeout } = options;
 
-  // Crear directorios si no existen
   fs.mkdirSync(outputDir, { recursive: true });
   fs.mkdirSync(SCREENSHOTS_DIR, { recursive: true });
 
@@ -232,15 +1424,11 @@ async function descargarDocumentosSecop(codigoContrato, outputDir, options = {})
   page.setDefaultTimeout(timeout);
 
   const archivosDescargados = [];
+  const archivosOriginales = [];
+  const hashesVistos = cargarHashesExistentes(outputDir);
+  const hashesOriginales = new Map(hashesVistos);
 
   try {
-    // ============================
-    // Paso 0: Preparar directorio aislado (sin reutilización por los 4 nombres legados en preprod)
-    // ============================
-    fs.mkdirSync(outputDir, { recursive: true });
-    fs.mkdirSync(SCREENSHOTS_DIR, { recursive: true });
-
-    // En preproducción/producción está deshabilitada la reutilización automática por los 4 nombres legados.
     if (!isRestrictedEnvironment() && process.env.SECOP_LEGACY_CACHE === 'true') {
       const legacyFiles = ['Supervisor.pdf', 'Contratista.pdf', 'Pago.pdf', 'Contrato.pdf'];
       const faltantes = legacyFiles.filter(f => !fs.existsSync(path.join(outputDir, `${codigoContrato}_${f}`)));
@@ -256,25 +1444,20 @@ async function descargarDocumentosSecop(codigoContrato, outputDir, options = {})
       }
     }
 
-    // ============================
-    // Paso 1: Login en SECOP II (solo lectura, entidad y perfil parametrizados)
-    // ============================
+    // Paso 1: Login en SECOP II (solo lectura)
     await conReintentos(async () => {
       log.info('Paso 1: Navegando a Login SECOP II...');
       const loginUrl = SECOP_URL.includes('Login/Index') ? SECOP_URL : 'https://community.secop.gov.co/STS/Users/Login/Index';
       const loginResponse = await page.goto(loginUrl, { waitUntil: 'domcontentloaded', timeout: 30000 });
-     const loginStatus = loginResponse ? loginResponse.status() : 0;
+      const loginStatus = loginResponse ? loginResponse.status() : 0;
 
-     if (loginStatus === 403) {
-       throw new Error("SECOP_HTTP_403: SECOP II rechazo el acceso HTTP. Verificar autorizacion del servicio.");
-     }
+      if (loginStatus === 403) {
+        throw crearErrorConCodigo('SECOP_HTTP_403', 'SECOP II rechazo el acceso HTTP. Verificar autorizacion del servicio.');
+      }
+      if (loginStatus >= 400) {
+        throw crearErrorConCodigo('SECOP_HTTP_ERROR', `HTTP ${loginStatus} al acceder al formulario SECOP II`);
+      }
 
-     if (loginStatus >= 400) {
-       throw new Error(`SECOP_HTTP_ERROR: HTTP ${loginStatus} al acceder al formulario SECOP II`);
-     }
-
-
-      // Buscar e interactuar con el formulario de login (Selectores oficiales SECOP II)
       try {
         await page.waitForSelector('#txtUserName', { state: 'attached', timeout: 15000 });
       } catch (_selErr) {
@@ -290,7 +1473,6 @@ async function descargarDocumentosSecop(codigoContrato, outputDir, options = {})
       }
       await passInput.fill(SECOP_PASSWORD, { force: true });
 
-      // Enviar formulario
       const loginBtn = await page.$('#btnIngresar');
       if (loginBtn) {
         await Promise.all([
@@ -308,7 +1490,6 @@ async function descargarDocumentosSecop(codigoContrato, outputDir, options = {})
         throw new Error(`${postBlock.tipo}: ${postBlock.detalle}`);
       }
 
-      // Verificar login o pantalla intermedia de selección de entidad/perfil (sin nombres personales quemados)
       const postLoginSelectors = [
         '.home-dashboard',
         '#UserNameSpan',
@@ -332,10 +1513,9 @@ async function descargarDocumentosSecop(codigoContrato, outputDir, options = {})
         throw new Error(`SECOP_AUTH_OR_SELECTOR_TIMEOUT: ${err.message}`);
       }
 
-      // Selección parametrizada de perfil/entidad (SECOP_PROFILE_LABEL opcional + SECOP_ENTITY_NAME)
       try {
         await page.waitForTimeout(1500);
-        const entityNormalized = SECOP_ENTITY_NAME.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase();
+        const entityNormalized = normalizarTexto(SECOP_ENTITY_NAME).toUpperCase();
 
         if (SECOP_PROFILE_LABEL) {
           const profileLocator = page.getByText(SECOP_PROFILE_LABEL, { exact: false }).first();
@@ -355,15 +1535,11 @@ async function descargarDocumentosSecop(codigoContrato, outputDir, options = {})
           }
         }
 
-        // Selección estándar por <select> de Entidad Estatal (cuando el perfil muestra selector desplegable)
         const entitySelects = await page.$$('select');
         let optionFound = false;
         for (const select of entitySelects) {
           const optionsList = await select.$$eval('option', opts => opts.map(o => ({ value: o.value, text: o.textContent || '' })));
-          const matchOpt = optionsList.find(o => {
-            const norm = o.text.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase();
-            return norm.includes(entityNormalized);
-          });
+          const matchOpt = optionsList.find(o => normalizarTexto(o.text).toUpperCase().includes(entityNormalized));
           if (matchOpt) {
             await select.selectOption(matchOpt.value);
             optionFound = true;
@@ -395,74 +1571,54 @@ async function descargarDocumentosSecop(codigoContrato, outputDir, options = {})
       maxRetries: 1
     });
 
-    // Captura de evidencia post-login
     await page.screenshot({
       path: path.join(SCREENSHOTS_DIR, `secop_login_${codigoContrato}.png`),
       fullPage: false
     });
 
-    // ============================
     // Paso 2: Buscar contrato
-    // ============================
     await conReintentos(async () => {
       try {
         log.info(`Paso 2: Buscando contrato ${codigoContrato}... URL actual: ${page.url()}`);
-
-        // Usar la barra de búsqueda global del header
         const searchInput = await page.waitForSelector('#quickSearchGlobal', { state: 'attached', timeout: 15000 });
         await searchInput.fill(codigoContrato, { force: true });
-        
-        // Take screenshot before searching
-        await page.screenshot({ path: require('path').join(SCREENSHOTS_DIR, `secop_search_before_${Date.now()}.png`) });
-        
+        await page.screenshot({ path: path.join(SCREENSHOTS_DIR, `secop_search_before_${Date.now()}.png`) });
         await searchInput.press('Enter', { force: true });
-
-        // Esperar la lista de resultados
         await page.waitForTimeout(5000);
-        
-        // Take screenshot of search results
-        await page.screenshot({ path: require('path').join(SCREENSHOTS_DIR, `secop_search_results_${Date.now()}.png`) });
-        require('fs').writeFileSync(require('path').join(SCREENSHOTS_DIR, `secop_search_results_${Date.now()}.html`), await page.content());
 
-        // --- INYECCION INGENIERIA DE NAVEGACION ---
-        log.info("--- INICIANDO DIAGNÓSTICO DE NAVEGACIÓN ---");
+        await page.screenshot({ path: path.join(SCREENSHOTS_DIR, `secop_search_results_${Date.now()}.png`) });
+        fs.writeFileSync(path.join(SCREENSHOTS_DIR, `secop_search_results_${Date.now()}.html`), await page.content());
+
         const diagInfo = { url_antes: page.url(), title_antes: await page.title() };
-        
         const detalleLink = page.locator(`tr:has-text("${codigoContrato}") a[title="Detalle"], tr:has-text("${codigoContrato}") a:has-text("Detalle")`).first();
-        
+
         if (await detalleLink.count() === 0) {
-            log.error(`SECOP_CONTRACT_NOT_FOUND: No se encontró el enlace Detalle para el contrato ${codigoContrato}`);
-            throw new Error(`SECOP_CONTRACT_NOT_FOUND: No se encontró el enlace Detalle en SECOP II para el contrato ${codigoContrato}`);
+          log.error(`SECOP_CONTRACT_NOT_FOUND: No se encontró el enlace Detalle para el contrato ${codigoContrato}`);
+          throw new Error(`SECOP_CONTRACT_NOT_FOUND: No se encontró el enlace Detalle en SECOP II para el contrato ${codigoContrato}`);
         }
-        
+
         diagInfo.href = await detalleLink.getAttribute('href');
-        log.info("Enlace 'Detalle' encontrado. href: " + diagInfo.href);
-        
         const popupPromise = page.waitForEvent('popup', { timeout: 15000 }).catch(() => null);
-        const mainNavPromise = page.waitForNavigation({waitUntil: 'domcontentloaded', timeout: 15000}).catch(() => null);
-        
+        const mainNavPromise = page.waitForNavigation({ waitUntil: 'domcontentloaded', timeout: 15000 }).catch(() => null);
+
         await detalleLink.click();
-        log.info("Clic ejecutado. Esperando...");
-        
         const results = await Promise.all([popupPromise, mainNavPromise]);
-        await page.waitForTimeout(5000); 
-        
-        let activePage = results[0] || page;
+        await page.waitForTimeout(5000);
+
+        const activePage = results[0] || page;
         workPage = activePage;
-        
+
         diagInfo.url_despues = activePage.url();
         diagInfo.title_despues = await activePage.title();
-        diagInfo.tipo_nav = results[0] ? "NUEVA_PESTANA" : (results[1] !== null ? "MAIN_FRAME" : "SIN_NAVEGACION_DETECTADA");
+        diagInfo.tipo_nav = results[0] ? 'NUEVA_PESTANA' : (results[1] !== null ? 'MAIN_FRAME' : 'SIN_NAVEGACION_DETECTADA');
         diagInfo.iframes_despues = activePage.frames().length;
-        
-        require('fs').writeFileSync(require('path').join(SCREENSHOTS_DIR, 'nav_diagnostico.json'), JSON.stringify(diagInfo, null, 2));
-        await activePage.screenshot({ path: require('path').join(SCREENSHOTS_DIR, 'nav_despues.png'), fullPage: true });
-        require('fs').writeFileSync(require('path').join(SCREENSHOTS_DIR, 'nav_despues.html'), await activePage.content());
-        
-        log.info("DIAGNOSTICO FINALIZADO: " + JSON.stringify(diagInfo, null, 2));
-        
+
+        fs.writeFileSync(path.join(SCREENSHOTS_DIR, 'nav_diagnostico.json'), JSON.stringify(diagInfo, null, 2));
+        await activePage.screenshot({ path: path.join(SCREENSHOTS_DIR, 'nav_despues.png'), fullPage: true });
+        fs.writeFileSync(path.join(SCREENSHOTS_DIR, 'nav_despues.html'), await activePage.content());
       } catch (err) {
-        log.warn("Falla en Paso 2. URL actual: " + page.url() + " | Error: " + err.message); await page.screenshot({ path: require('path').join(SCREENSHOTS_DIR, 'debug_falla_paso2_url.png'), fullPage: true });
+        log.warn('Falla en Paso 2. URL actual: ' + page.url() + ' | Error: ' + err.message);
+        await page.screenshot({ path: path.join(SCREENSHOTS_DIR, 'debug_falla_paso2_url.png'), fullPage: true }).catch(() => null);
         throw err;
       }
     }, {
@@ -470,538 +1626,220 @@ async function descargarDocumentosSecop(codigoContrato, outputDir, options = {})
       maxRetries: 3
     });
 
-    // Captura de evidencia post-búsqueda
     await page.screenshot({
       path: path.join(SCREENSHOTS_DIR, `secop_contrato_${codigoContrato}.png`),
       fullPage: true
     });
 
-    // ============================
-    // Paso 3: Descargar documentos de Ejecución
-    // ============================
+    // Paso 3: Descargar documentos (Sección 5 + Ejecución + Plan de Pagos)
     const resultadosDescarga = [];
+    const seccionesNoVerificadas = [];
     let documentosEncontrados = 0;
     let documentosDescargados = 0;
     let documentosFallidos = 0;
+    let documentosDuplicados = 0;
+    let seccion5Resumen = null;
 
     try {
-      // ============================
-      // Paso 3A: Descargar Documentos del contrato (Sección 5: Clausulado + ZIP filtrado)
-      // ============================
+      // Paso 3A: Sección 5 (Documentos del contrato)
       try {
         log.info("Navegando a la sección 5 'Documentos del contrato' (modo solo lectura)...");
-        const stepDiv5 = workPage.locator('#stepDiv_5').first();
-        if (await stepDiv5.count() > 0) {
-          const resp5 = workPage.waitForResponse(r => r.url().includes('StepManagerGoToStep') && r.status() === 200, { timeout: 20000 }).catch(() => null);
-          await stepDiv5.click({ force: true });
-          const r5 = await resp5;
-          await workPage.waitForTimeout(3000);
-          const s5Class = await workPage.locator('#stepDiv_5').getAttribute('class').catch(() => '');
-          log.info(`Sección 5 'Documentos del contrato' abierta (ajax=${Boolean(r5)}, class="${s5Class}").`);
+        seccion5Resumen = await descubrirYDescargarSeccion5({
+          workPage,
+          outputDir,
+          codigoContrato,
+          hashesVistos,
+          hashesOriginales,
+          resultadosDescarga,
+          archivosOriginales,
+          screenshotsDir: SCREENSHOTS_DIR,
+          logger: log
+        });
+        documentosEncontrados += seccion5Resumen.encontrados;
+        documentosDescargados += seccion5Resumen.descargados;
+        documentosFallidos += seccion5Resumen.fallidos;
+        documentosDuplicados += seccion5Resumen.duplicados;
 
-          const framesS5 = [workPage, ...workPage.frames().filter(f => f !== workPage.mainFrame())];
-          let descargadosS5 = 0;
-          const vistosS5 = new Set();
-
-          for (const frameS5 of framesS5) {
-            const linksS5 = frameS5.locator('a, span[onclick], [id*="Download"], [onclick*="Download"], [onclick*="download"]');
-            const totalLinksS5 = await linksS5.count().catch(() => 0);
-            for (let i = 0; i < totalLinksS5; i++) {
-              const link = linksS5.nth(i);
-              const rawText = (
-                (await link.innerText().catch(() => '')) ||
-                (await link.textContent().catch(() => '')) ||
-                (await link.getAttribute('title').catch(() => '')) ||
-                ''
-              ).replace(/\s+/g, ' ').trim();
-              if (!rawText || /^\(?detalle\)?$/i.test(rawText)) continue;
-              const normText = rawText.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
-              const elIdS5 = (await link.getAttribute('id').catch(() => '')) || '';
-              if (elIdS5.startsWith('lnkDownloadExecutionDocument_')) continue;
-              if (/^(?:detalle|ver|eliminar|borrar|agregar|cargar|subir|volver|cancelar|cerrar|imprimir|guardar|buscar|siguiente|anterior)$/i.test(normText)) continue;
-              const esZipContractual = /documentos?\s+(?:contractuales|del\s+proceso|precontractuales)|\.zip$/i.test(normText);
-              const filtroS5 = FILTROS_DOC_CONTRACTUALES_ZIP.find(f => f.regex.test(normText));
-              const esClausulado = /clausulado/i.test(normText);
-              const esArchivoS5 = /\.(?:pdf|zip|rar|7z)$/i.test(normText);
-              if (!esZipContractual && !esClausulado && !filtroS5 && !esArchivoS5) continue;
-              if (!(await link.isVisible().catch(() => false))) continue;
-              if (vistosS5.has(normText.toUpperCase())) continue;
-              vistosS5.add(normText.toUpperCase());
-              descargadosS5++;
-
-            documentosEncontrados++;
-            log.info(`Sección 5: descargando "${rawText}"...`);
-            try {
-              const dlPromise = workPage.waitForEvent('download', { timeout: 60000 });
-              await link.click({ force: true });
-              const dl = await dlPromise;
-              const suggested = dl.suggestedFilename() || rawText;
-
-              if (/\.(?:rar|7z)$/i.test(suggested) || /\.(?:rar|7z)$/i.test(normText)) {
-                const tmpArch = guardarUnicoPath(outputDir, `_tmp_${codigoContrato}_${suggested}`);
-                await dl.saveAs(tmpArch);
-                try {
-                  const extraidos = extraerPdfsDeArchivoComprimido(tmpArch, outputDir, codigoContrato);
-                  log.info(`Sección 5 RAR/7z "${suggested}": ${extraidos.length} PDF(s) extraídos.`);
-                  for (const item of extraidos) {
-                    documentosDescargados++;
-                    resultadosDescarga.push({ indice: `S5-${item.clave}`, nombre: item.nombre, tamano_bytes: item.tamano_bytes, exito: true, error: null });
-                  }
-                } finally {
-                  try { fs.unlinkSync(tmpArch); } catch (_e) {}
-                }
-              } else if (suggested.toLowerCase().endsWith('.zip') || esZipContractual) {
-                const tmpZip = guardarUnicoPath(outputDir, `_tmp_${codigoContrato}_${suggested}`);
-                await dl.saveAs(tmpZip);
-                try {
-                  const extraidos = extraerPdfsRequeridosDeZip(tmpZip, outputDir, codigoContrato);
-                  log.info(`Sección 5 ZIP "${suggested}": ${extraidos.length} PDF(s) requeridos extraídos.`);
-                  for (const item of extraidos) {
-                    documentosDescargados++;
-                    resultadosDescarga.push({
-                      indice: `S5-${item.clave}`,
-                      nombre: item.nombre,
-                      tamano_bytes: item.tamano_bytes,
-                      exito: true,
-                      error: null
-                    });
-                  }
-                } finally {
-                  try { fs.unlinkSync(tmpZip); } catch (_e) {}
-                }
-              } else {
-                const claveS5 = filtroS5 ? filtroS5.clave : 'CLAUSULADO';
-                const destPath = guardarUnicoPath(outputDir, `${codigoContrato}_S5_${claveS5}_${suggested}`);
-                await dl.saveAs(destPath);
-                const size = fs.statSync(destPath).size;
-                documentosDescargados++;
-                log.info(`Sección 5 Clausulado descargado: ${path.basename(destPath)} (${size} bytes)`);
-                resultadosDescarga.push({
-                  indice: 'S5-CLAUSULADO',
-                  nombre: path.basename(destPath),
-                  tamano_bytes: size,
-                  exito: true,
-                  error: null
-                });
-              }
-            } catch (e5) {
-              log.error(`Error descargando "${rawText}" en Sección 5: ${e5.message}`);
-              documentosFallidos++;
-              resultadosDescarga.push({
-                indice: `S5-${i}`,
-                nombre: rawText,
-                tamano_bytes: 0,
-                exito: false,
-                error: e5.message
-              });
-            }
-          }
-          }
-          if (descargadosS5 === 0) {
-            log.warn("Sección 5 abierta pero no se hallaron enlaces de Clausulado/ZIP; guardando secop_s5_debug.html");
-            try { fs.writeFileSync(path.join(SCREENSHOTS_DIR, 'secop_s5_debug.html'), await workPage.content()); } catch (_e) {}
-            const hits = await workPage.evaluate(() =>
-              [...document.querySelectorAll('*')]
-                .filter(el => el.children.length === 0 && /clausulado|contractuales|\.zip/i.test((el.textContent || '')))
-                .slice(0, 10)
-                .map(el => ({ tag: el.tagName, id: el.id, onclick: (el.getAttribute('onclick') || '').slice(0, 80), parentTag: el.parentElement?.tagName, parentId: el.parentElement?.id, text: (el.textContent || '').trim().slice(0, 80) }))
-            ).catch(() => []);
-            log.info("Diagnóstico DOM Sección 5: " + JSON.stringify(hits));
-          }
-        } else {
-          log.warn("No se encontró #stepDiv_5 ('Documentos del contrato'). Continuando con Ejecución...");
+        if (!seccion5Resumen.verificada) {
+          seccionesNoVerificadas.push({
+            seccion: 'SECCION_5',
+            estado: seccion5Resumen.estado,
+            motivo: seccion5Resumen.motivo || 'S5_NO_VERIFICADA'
+          });
         }
       } catch (err5) {
-        log.warn("Advertencia en Sección 5 (Documentos del contrato): " + err5.message);
-      }
-
-      log.info("Navegando a la sección 'Ejecución del contrato' (modo solo lectura)...");
-      const stepDiv7 = workPage.locator('#stepDiv_7');
-      const navPromise = workPage.waitForNavigation({ waitUntil: 'domcontentloaded', timeout: 25000 }).catch(() => null);
-      
-      await stepDiv7.click({ force: true });
-      await navPromise;
-      await workPage.waitForTimeout(5000); // Esperar que el panel y las tablas existan
-      log.info("Sección de Ejecución del contrato abierta.");
-      
-      // Buscar únicamente enlaces de descarga de solo lectura (lnkDownloadExecutionDocument_)
-      const downloadLinks = workPage.locator('[id^="lnkDownloadExecutionDocument_"]');
-      const count = await downloadLinks.count();
-      documentosEncontrados = count;
-      log.info(`Se encontraron ${count} documentos para descargar.`);
-      
-      for (let i = 0; i < count; i++) {
-        const link = downloadLinks.nth(i);
-        const index = i;
-        let nombre_archivo = null;
-        let tamano = 0;
-        let errorMsg = null;
-        
-        log.info(`Intentando descargar documento ${index}...`);
-        try {
-          // Promise para el evento de descarga
-          const downloadPromise = workPage.waitForEvent('download', { timeout: 30000 });
-          await link.click({ force: true });
-          const download = await downloadPromise;
-          
-          if (download) {
-            let suggested = download.suggestedFilename();
-            if (!suggested || suggested === 'download') {
-                suggested = `Documento_${index}.pdf`;
-            }
-            nombre_archivo = `${codigoContrato}_Doc${index}_${suggested}`;
-            
-            let downloadPath = require('path').join(outputDir, nombre_archivo);
-            let counter = 1;
-            while (require('fs').existsSync(downloadPath)) {
-                const ext = require('path').extname(nombre_archivo);
-                const base = require('path').basename(nombre_archivo, ext);
-                downloadPath = require('path').join(outputDir, `${base}_v${counter}${ext}`);
-                counter++;
-            }
-            nombre_archivo = require('path').basename(downloadPath);
-            
-            await download.saveAs(downloadPath);
-            const stats = require('fs').statSync(downloadPath);
-            tamano = stats.size;
-            documentosDescargados++;
-            log.info(`Documento ${index} descargado exitosamente: ${nombre_archivo} (${tamano} bytes)`);
-          } else {
-             throw new Error("No se detectó evento de descarga");
-          }
-        } catch (e) {
-          log.error(`Error descargando documento ${index}: ${e.message}`);
-          errorMsg = e.message;
-          documentosFallidos++;
-        }
-        
-        resultadosDescarga.push({
-           indice: index,
-           nombre: nombre_archivo || 'Desconocido',
-           tamano_bytes: tamano,
-           exito: errorMsg === null,
-           error: errorMsg
+        log.warn('Advertencia en Sección 5 (Documentos del contrato): ' + err5.message);
+        seccion5Resumen = {
+          estado: 'NO_VERIFICADA',
+          verificada: false,
+          motivo: `S5_ERROR: ${err5.message}`,
+          encontrados: 0,
+          descargados: 0,
+          fallidos: 0,
+          duplicados: 0
+        };
+        seccionesNoVerificadas.push({
+          seccion: 'SECCION_5',
+          estado: 'NO_VERIFICADA',
+          motivo: seccion5Resumen.motivo
         });
       }
 
-      // ============================
-      // PASO_3C_PLAN_DE_PAGOS: Descargar TODOS los documentos adjuntos en Detalle de Pago (Sección 7, sin depender del nombre)
-      // ============================
-      try {
-        const invoiceLinks = workPage.locator('[id^="lnkInvoiceDetailLinkGen_"]');
-        const totalPagos = await invoiceLinks.count().catch(() => 0);
-        if (totalPagos > 0) {
-          log.info(`Sección 7 Plan de Pagos: ${totalPagos} pago(s) encontrados. Inspeccionando Detalle del pago...`);
-          const maxPagos = Math.min(totalPagos, 3);
+      // Paso 3B: Sección 7 (Ejecución del contrato)
+      log.info("Navegando a la sección 'Ejecución del contrato' (modo solo lectura)...");
+      const stepDiv7 = workPage.locator('#stepDiv_7');
+      const navPromise = workPage.waitForNavigation({ waitUntil: 'domcontentloaded', timeout: 25000 }).catch(() => null);
+      await stepDiv7.click({ force: true });
+      await navPromise;
+      await workPage.waitForTimeout(5000);
+      log.info('Sección de Ejecución del contrato abierta.');
 
-          for (let pIdx = 0; pIdx < maxPagos; pIdx++) {
-            const detLink = workPage.locator(`#lnkInvoiceDetailLinkGen_${pIdx}`).first();
-            if (await detLink.count() === 0) continue;
+      const downloadLinks = workPage.locator('[id^="lnkDownloadExecutionDocument_"]');
+      const count = await downloadLinks.count();
+      documentosEncontrados += count;
+      log.info(`Se encontraron ${count} documentos de ejecución para descargar.`);
 
-            log.info(`Plan de Pagos: abriendo Detalle de Pago #${pIdx + 1}...`);
-            await detLink.click({ force: true }).catch(() => {});
+      for (let i = 0; i < count; i++) {
+        const link = downloadLinks.nth(i);
+        log.info(`Intentando descargar documento de ejecución ${i}...`);
 
-            // Esperar a que cargue el iframe #ContractInvoiceId_iframe y aparezca al menos un enlace "Descargar"
-            const iframeLoc = workPage.locator('#ContractInvoiceId_iframe').first();
-            await iframeLoc.waitFor({ state: 'visible', timeout: 15000 }).catch(() => null);
-            await workPage.waitForTimeout(2500);
-
-            const invFrame = workPage.frameLocator('#ContractInvoiceId_iframe');
-            const dlBtns = invFrame.locator('a:has-text("Descargar"), a[title*="Descargar"], button:has-text("Descargar"), input[value*="Descargar"]');
-            await dlBtns.first().waitFor({ state: 'visible', timeout: 10000 }).catch(() => null);
-
-            const cnt = await dlBtns.count().catch(() => 0);
-            log.info(`Plan de Pagos (Pago #${pIdx + 1}): ${cnt} enlace(s) "Descargar" encontrados en #ContractInvoiceId_iframe.`);
-
-            let descargadosPago = 0;
-            for (let j = 0; j < cnt; j++) {
-              const btn = dlBtns.nth(j);
-              const meta = await btn.evaluate(el => ({
-                tag: el.tagName,
-                id: el.id || '',
-                txt: (el.innerText || el.value || '').trim().slice(0, 60),
-                href: el.getAttribute('href') || '',
-                onclick: (el.getAttribute('onclick') || '').slice(0, 260),
-                visible: !!(el.offsetWidth || el.offsetHeight || el.getClientRects().length)
-              })).catch(() => ({}));
-              log.info(`Plan de Pagos (Pago #${pIdx + 1}) enlace[${j}]: ${JSON.stringify(meta)}`);
-              if (!meta.visible) continue;
-
-              try {
-                await btn.scrollIntoViewIfNeeded().catch(() => {});
-
-                let savedPath = null;
-                const rawFrameNow = workPage.frames().find(f => f.name() === 'ContractInvoiceId_iframe' || /ContractInvoiceEdit/i.test(f.url()));
-                const frameBaseUrl = rawFrameNow ? rawFrameNow.url() : workPage.url();
-                const rowDocName = await invFrame.locator(`#spnSupplierDocumentNameValue_${j}`).innerText().catch(() => '');
-
-                // Vía 0: resolver URL real en onclick uniendo ' + ' y descargar usando host/Referer del iframe (GET -> POST -> fetch interno)
-                const cleanOnclick = (meta.onclick || '').replace(/'\s*\+\s*'/g, '').replace(/"\s*\+\s*"/g, '');
-                const urlMatch0 = (cleanOnclick + ' ' + (meta.href || '')).match(/(?:https?:\/\/[^'"\s),]+|\/[A-Za-z0-9_\/-]*Download[^'"\s),]*)/i);
-                if (urlMatch0) {
-                  const targetUrl0 = urlMatch0[0].startsWith('http') ? urlMatch0[0] : new URL(urlMatch0[0], frameBaseUrl).toString();
-                  log.info(`Plan de Pagos (Pago #${pIdx + 1}) descarga autenticada: ${targetUrl0.slice(0, 160)}`);
-                  const reqHeaders = { Referer: frameBaseUrl, 'X-Requested-With': 'XMLHttpRequest' };
-
-                  for (const method of ['get', 'post']) {
-                    if (savedPath) break;
-                    const resp0 = await workPage.context().request[method](targetUrl0, { headers: reqHeaders }).catch(() => null);
-                    if (resp0) {
-                      const st = resp0.status();
-                      const ct = (resp0.headers()['content-type'] || '').toLowerCase();
-                      const buf0 = await resp0.body().catch(() => Buffer.alloc(0));
-                      log.info(`Plan de Pagos (Pago #${pIdx + 1}) ${method.toUpperCase()} status=${st} ct="${ct}" bytes=${buf0.length}`);
-                      if (resp0.ok() && buf0.length > 500 && (ct.includes('pdf') || ct.includes('octet-stream') || buf0.slice(0, 4).toString() === '%PDF')) {
-                        const cd0 = resp0.headers()['content-disposition'] || '';
-                        const mFn0 = cd0.match(/filename\*?=(?:UTF-8''|")?([^";\r\n]+)/i);
-                        const fallbackName = (rowDocName || '').trim() || `Pago_${pIdx + 1}_Doc_${j + 1}.pdf`;
-                        const orig0 = (mFn0 ? decodeURIComponent(mFn0[1].replace(/"/g, '')) : fallbackName).replace(/[<>:"/\\|?*]/g, '_');
-                        const dest0 = guardarUnicoPath(outputDir, `${codigoContrato}_PAGO${pIdx + 1}_${orig0}`);
-                        fs.writeFileSync(dest0, buf0);
-                        savedPath = dest0;
-                      }
-                    }
-                  }
-
-                  // Ejecutar fetch dentro del propio iframe (y si SECOP II devuelve un HTML/script puente de ~198 bytes, seguir automáticamente la URL real del PDF)
-                  if (!savedPath && rawFrameNow) {
-                    const b64 = await rawFrameNow.evaluate(async (u) => {
-                      const toB64 = (bytes) => {
-                        let bin = '';
-                        const chunk = 0x8000;
-                        for (let k = 0; k < bytes.length; k += chunk) {
-                          bin += String.fromCharCode.apply(null, bytes.subarray(k, k + chunk));
-                        }
-                        return btoa(bin);
-                      };
-                      try {
-                        let r = await fetch(u, { credentials: 'include' });
-                        let ab = await r.arrayBuffer();
-                        let bytes = new Uint8Array(ab);
-                        let ct = r.headers.get('content-type') || '';
-                        let cd = r.headers.get('content-disposition') || '';
-                        let snippet = '';
-                        let nextUrl = '';
-
-                        // Si devolvió HTML/JS pequeño (puente de descarga de SECOP II), extraer la URL real y descargarla
-                        if (bytes.length > 0 && bytes.length < 4096 && !/pdf|octet-stream/i.test(ct)) {
-                          snippet = new TextDecoder('utf-8').decode(bytes).replace(/\s+/g, ' ').trim();
-                          const mUrl = snippet.match(/(?:https?:\/\/[^'"\s<>()]+|\/[A-Za-z0-9_\/-]+\?[^'"\s<>()]+)/i);
-                          if (mUrl) {
-                            nextUrl = mUrl[0].replace(/&amp;/g, '&');
-                            const absNext = nextUrl.startsWith('http') ? nextUrl : new URL(nextUrl, window.location.href).toString();
-                            r = await fetch(absNext, { credentials: 'include' });
-                            ab = await r.arrayBuffer();
-                            bytes = new Uint8Array(ab);
-                            ct = r.headers.get('content-type') || '';
-                            cd = r.headers.get('content-disposition') || '';
-                          }
-                        }
-
-                        return {
-                          status: r.status,
-                          ct,
-                          cd,
-                          len: bytes.length,
-                          snippet: snippet.slice(0, 350),
-                          nextUrl: nextUrl.slice(0, 200),
-                          b64: bytes.length > 500 ? toB64(bytes) : ''
-                        };
-                      } catch (e) {
-                        return { error: e.message };
-                      }
-                    }, targetUrl0).catch(() => null);
-
-                    if (b64 && !b64.error) {
-                      log.info(`Plan de Pagos (Pago #${pIdx + 1}) iframe-fetch status=${b64.status} ct="${b64.ct}" bytes=${b64.len} next="${b64.nextUrl}" snippet="${b64.snippet}"`);
-                      if (b64.len > 500 && b64.b64) {
-                        const bufF = Buffer.from(b64.b64, 'base64');
-                        if (bufF.slice(0, 4).toString() === '%PDF' || /pdf|octet-stream/i.test(b64.ct)) {
-                          const mFnF = (b64.cd || '').match(/filename\*?=(?:UTF-8''|")?([^";\r\n]+)/i);
-                          const fallbackName = (rowDocName || '').trim() || `Pago_${pIdx + 1}_Doc_${j + 1}.pdf`;
-                          const origF = (mFnF ? decodeURIComponent(mFnF[1].replace(/"/g, '')) : fallbackName).replace(/[<>:"/\\|?*]/g, '_');
-                          const destF = guardarUnicoPath(outputDir, `${codigoContrato}_PAGO${pIdx + 1}_${origF}`);
-                          fs.writeFileSync(destF, bufF);
-                          savedPath = destF;
-                        }
-                      }
-                    }
-                  }
-                }
-
-                // Vía 1 y 2 (fallback si no trajo URL directa en onclick): click + download/popup/response
-                const dlPromise = savedPath ? Promise.resolve(null) : workPage.waitForEvent('download', { timeout: 15000 }).catch(() => null);
-                const popupPromise = savedPath ? Promise.resolve(null) : workPage.context().waitForEvent('page', { timeout: 15000 }).catch(() => null);
-                const pdfRespPromise = savedPath ? Promise.resolve(null) : workPage.waitForResponse(r => {
-                  const ct = (r.headers()['content-type'] || '').toLowerCase();
-                  const cd = (r.headers()['content-disposition'] || '').toLowerCase();
-                  return r.status() === 200 && (ct.includes('pdf') || ct.includes('octet-stream') || cd.includes('attachment') || cd.includes('.pdf'));
-                }, { timeout: 15000 }).catch(() => null);
-
-                if (!savedPath) await btn.click({ timeout: 10000 });
-
-                const race = savedPath ? null : await Promise.race([
-                  dlPromise.then(v => v ? { kind: 'download', val: v } : null),
-                  popupPromise.then(v => v ? { kind: 'popup', val: v } : null),
-                  pdfRespPromise.then(v => v ? { kind: 'response', val: v } : null)
-                ]);
-
-                if (!savedPath && race && race.kind === 'download') {
-                  const dl = race.val;
-                  const orig = (dl.suggestedFilename() || `Pago_${pIdx + 1}_Doc_${j + 1}.pdf`).replace(/[<>:"/\\|?*]/g, '_');
-                  const dest = guardarUnicoPath(outputDir, `${codigoContrato}_PAGO${pIdx + 1}_${orig}`);
-                  await dl.saveAs(dest);
-                  savedPath = dest;
-                } else if (race && race.kind === 'popup') {
-                  const pop = race.val;
-                  const popDl = await pop.waitForEvent('download', { timeout: 12000 }).catch(() => null);
-                  if (popDl) {
-                    const orig = (popDl.suggestedFilename() || `Pago_${pIdx + 1}_Doc_${j + 1}.pdf`).replace(/[<>:"/\\|?*]/g, '_');
-                    const dest = guardarUnicoPath(outputDir, `${codigoContrato}_PAGO${pIdx + 1}_${orig}`);
-                    await popDl.saveAs(dest);
-                    savedPath = dest;
-                  } else {
-                    await pop.waitForLoadState('domcontentloaded', { timeout: 10000 }).catch(() => null);
-                    const popUrl = pop.url();
-                    if (popUrl && !popUrl.startsWith('about:')) {
-                      const resp = await workPage.context().request.get(popUrl).catch(() => null);
-                      if (resp && resp.ok()) {
-                        const buf = await resp.body();
-                        if (buf.length > 500) {
-                          const cd = resp.headers()['content-disposition'] || '';
-                          const mFn = cd.match(/filename\*?=(?:UTF-8''|")?([^";\r\n]+)/i);
-                          const orig = (mFn ? decodeURIComponent(mFn[1].replace(/"/g, '')) : `Pago_${pIdx + 1}_Doc_${j + 1}.pdf`).replace(/[<>:"/\\|?*]/g, '_');
-                          const dest = guardarUnicoPath(outputDir, `${codigoContrato}_PAGO${pIdx + 1}_${orig}`);
-                          fs.writeFileSync(dest, buf);
-                          savedPath = dest;
-                        }
-                      }
-                    }
-                  }
-                  await pop.close().catch(() => {});
-                } else if (race && race.kind === 'response') {
-                  const resp = race.val;
-                  const buf = await resp.body().catch(() => null);
-                  if (buf && buf.length > 500) {
-                    const cd = resp.headers()['content-disposition'] || '';
-                    const mFn = cd.match(/filename\*?=(?:UTF-8''|")?([^";\r\n]+)/i);
-                    const orig = (mFn ? decodeURIComponent(mFn[1].replace(/"/g, '')) : `Pago_${pIdx + 1}_Doc_${j + 1}.pdf`).replace(/[<>:"/\\|?*]/g, '_');
-                    const dest = guardarUnicoPath(outputDir, `${codigoContrato}_PAGO${pIdx + 1}_${orig}`);
-                    fs.writeFileSync(dest, buf);
-                    savedPath = dest;
-                  }
-                }
-
-                // Vía 3 (respaldo): si onclick/href trae una URL de descarga directa, bajarla con las cookies de sesión
-                if (!savedPath) {
-                  const urlMatch = (meta.onclick + ' ' + meta.href).match(/(?:https?:\/\/[^'"\s)]+|\/[A-Za-z0-9_\/-]*Download[^'"\s)]*)/i);
-                  if (urlMatch) {
-                    const targetUrl = urlMatch[0].startsWith('http') ? urlMatch[0] : new URL(urlMatch[0], workPage.url()).toString();
-                    log.info(`Plan de Pagos (Pago #${pIdx + 1}) respaldo HTTP directo: ${targetUrl.slice(0, 140)}`);
-                    const resp = await workPage.context().request.get(targetUrl).catch(() => null);
-                    if (resp && resp.ok()) {
-                      const buf = await resp.body();
-                      if (buf.length > 500 && buf.slice(0, 4).toString() === '%PDF') {
-                        const cd = resp.headers()['content-disposition'] || '';
-                        const mFn = cd.match(/filename\*?=(?:UTF-8''|")?([^";\r\n]+)/i);
-                        const orig = (mFn ? decodeURIComponent(mFn[1].replace(/"/g, '')) : `Pago_${pIdx + 1}_Doc_${j + 1}.pdf`).replace(/[<>:"/\\|?*]/g, '_');
-                        const dest = guardarUnicoPath(outputDir, `${codigoContrato}_PAGO${pIdx + 1}_${orig}`);
-                        fs.writeFileSync(dest, buf);
-                        savedPath = dest;
-                      }
-                    }
-                  }
-                }
-
-                if (savedPath && fs.existsSync(savedPath)) {
-                  const sz = fs.statSync(savedPath).size;
-                  if (sz > 500) {
-                    const pdfHeader = fs.readFileSync(savedPath).subarray(0, 5).toString();
-
-                    if (pdfHeader === "%PDF-") {
-                      archivosDescargados.push({
-                        nombre: path.basename(savedPath),
-                        ruta: savedPath,
-                        tamano: sz,
-                        seccion: "PLAN_DE_PAGOS"
-                      });
-                      descargadosPago++;
-                      documentosDescargados++;
-                    log.info(`Plan de Pagos (Pago #${pIdx + 1}) descargado: ${path.basename(savedPath)} (${sz} bytes)`);
-                    } else {
-                      log.warn("Plan de Pagos: archivo sin firma PDF valida");
-                    }
-                    
-                  }
-                } else {
-                  log.warn(`Plan de Pagos (Pago #${pIdx + 1}) enlace[${j}] no produjo PDF tras 3 vías.`);
-                }
-              } catch (dlErr) {
-                log.warn(`Plan de Pagos (Pago #${pIdx + 1}) enlace[${j}] error: ${dlErr.message}`);
-              }
-            }
-
-            // Si no descargó nada en este pago, guardar el HTML del iframe para diagnóstico inmediato
-            if (descargadosPago === 0) {
-              const rawFrame = workPage.frames().find(f => f.name() === 'ContractInvoiceId_iframe' || /Invoice/i.test(f.url()));
-              if (rawFrame) {
-                const fHtml = await rawFrame.content().catch(() => '');
-                if (fHtml) {
-                  fs.writeFileSync(path.join(process.env.SCREENSHOTS_PATH || '/app/screenshots', 'secop_pago_iframe.html'), fHtml);
-                  log.warn(`Plan de Pagos: guardado diagnóstico en /app/screenshots/secop_pago_iframe.html (${fHtml.length} bytes).`);
-                }
-              }
-            }
-
-            // Cerrar modal de detalle de pago
-            const closeBtn = workPage.locator('#ContractInvoiceId_close, .ui-dialog-titlebar-close, button[title="Close"], button[title="Cerrar"]').first();
-            if (await closeBtn.count().catch(() => 0) > 0) {
-              await closeBtn.click({ force: true }).catch(() => {});
-            } else {
-              await workPage.keyboard.press('Escape').catch(() => {});
-            }
-            await workPage.waitForTimeout(1000);
+        const intentoRes = await ejecutarConReintentoControlado(async () => {
+          const downloadPromise = workPage.waitForEvent('download', { timeout: 30000 });
+          await link.click({ force: true });
+          const download = await downloadPromise;
+          if (!download) {
+            throw crearErrorConCodigo('DESCARGA_NO_VERIFICADA', 'No se detectó evento de descarga');
           }
+
+          let suggested = download.suggestedFilename();
+          if (!suggested || suggested === 'download') {
+            suggested = `Documento_${i}.pdf`;
+          }
+          suggested = sanitizarNombreArchivo(suggested, `Documento_${i}.pdf`);
+
+          const tmpPath = guardarUnicoPath(outputDir, `_tmp_exec_${codigoContrato}_${suggested}`);
+          try {
+            await download.saveAs(tmpPath);
+            const buf = fs.readFileSync(tmpPath);
+            const guardado = guardarPdfConDeduplicacion({
+              buffer: buf,
+              outputDir,
+              nombreArchivo: `${codigoContrato}_Doc${i}_${suggested}`,
+              hashesVistos
+            });
+            if (!guardado.ok) {
+              throw crearErrorConCodigo(guardado.codigo, guardado.error);
+            }
+            return guardado;
+          } finally {
+            try { if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath); } catch (_e) {}
+          }
+        }, {
+          maxIntentos: 2,
+          delayMs: 400,
+          onRetry: (n, err) => log.warn(`Documento ejecución ${i} reintento ${n}: ${err.message}`)
+        });
+
+        if (intentoRes.ok) {
+          const guardado = intentoRes.valor;
+          if (guardado.duplicado) {
+            documentosDuplicados++;
+            log.info(`Documento ${i} duplicado SHA-256 omitido: ${guardado.nombre}`);
+          } else {
+            documentosDescargados++;
+            archivosOriginales.push({
+              seccion: 'EJECUCION',
+              nombre: guardado.nombre,
+              ruta: guardado.ruta,
+              sha256: guardado.sha256,
+              tamano_bytes: guardado.tamano_bytes
+            });
+            log.info(`Documento ${i} descargado exitosamente: ${guardado.nombre} (${guardado.tamano_bytes} bytes)`);
+          }
+          resultadosDescarga.push({
+            indice: i,
+            nombre: guardado.nombre,
+            tamano_bytes: guardado.tamano_bytes,
+            sha256: guardado.sha256,
+            exito: true,
+            duplicado: guardado.duplicado,
+            error: null,
+            intentos: intentoRes.intentos
+          });
+        } else {
+          log.error(`Error descargando documento ${i}: ${intentoRes.error}`);
+          documentosFallidos++;
+          resultadosDescarga.push({
+            indice: i,
+            nombre: `Documento_${i}`,
+            tamano_bytes: 0,
+            exito: false,
+            error: intentoRes.error,
+            codigoError: intentoRes.codigoError,
+            intentos: intentoRes.intentos
+          });
         }
-      } catch (pagoErr) {
-        log.warn(`Advertencia en Plan de Pagos (Sección 7): ${pagoErr.message}`);
       }
 
+      // Paso 3C: Plan de Pagos (Sección 7)
+      try {
+        const resumenPagos = await descargarPlanDePagos({
+          workPage,
+          outputDir,
+          codigoContrato,
+          hashesVistos,
+          resultadosDescarga,
+          archivosDescargados,
+          archivosOriginales,
+          screenshotsDir: SCREENSHOTS_DIR,
+          logger: log
+        });
+        documentosEncontrados += resumenPagos.encontrados;
+        documentosDescargados += resumenPagos.descargados;
+        documentosFallidos += resumenPagos.fallidos;
+        documentosDuplicados += resumenPagos.duplicados;
+      } catch (pagoErr) {
+        log.warn(`Advertencia en Plan de Pagos (Sección 7): ${pagoErr.message}`);
+        seccionesNoVerificadas.push({
+          seccion: 'PLAN_DE_PAGOS',
+          estado: 'NO_VERIFICADA',
+          motivo: `PLAN_PAGOS_ERROR: ${pagoErr.message}`
+        });
+      }
     } catch (err) {
-      log.warn("Falla en Paso 3: " + err.message);
-      await page.screenshot({ path: require('path').join(SCREENSHOTS_DIR, `debug_falla_paso3_${Date.now()}.png`), fullPage: true });
+      log.warn('Falla en Paso 3: ' + err.message);
+      await page.screenshot({ path: path.join(SCREENSHOTS_DIR, `debug_falla_paso3_${Date.now()}.png`), fullPage: true }).catch(() => null);
       throw err;
     }
 
-    // ============================
     // Paso 4: Verificación final
-    // ============================
-    log.info(`Descarga completada. Resumen: Encontrados: ${documentosEncontrados}, Descargados: ${documentosDescargados}, Fallidos: ${documentosFallidos}`);
+    const resumenFinal = evaluarResultadoDescarga({
+      resultadosDescarga,
+      documentosEncontrados,
+      documentosDescargados,
+      documentosFallidos,
+      documentosDuplicados,
+      seccionesNoVerificadas,
+      seccion5: seccion5Resumen,
+      archivosOriginales
+    });
 
-    if (documentosFallidos > 0) {
-      const fallidos = resultadosDescarga.filter(d => !d.exito).map(d => `Doc ${d.indice}: ${d.error}`).join('; ');
-      log.warn(`Documentos con error: ${fallidos}`);
+    log.info(
+      `Descarga completada. Resumen: Encontrados=${resumenFinal.encontrados}, Descargados=${resumenFinal.descargados}, Duplicados=${resumenFinal.duplicados}, Fallidos=${resumenFinal.fallidos}, CoberturaNoVerificada=${resumenFinal.coberturaNoVerificada}, Exito=${resumenFinal.exito}`
+    );
+
+    if (resumenFinal.fallidos > 0) {
+      const fallidosStr = resultadosDescarga.filter(d => !d.exito).map(d => `Doc ${d.indice}: ${d.error}`).join('; ');
+      log.warn(`Documentos con error: ${fallidosStr}`);
     }
 
-    return {
-      exito: documentosDescargados >= 4 || (documentosDescargados > 0 && documentosFallidos === 0),
-      resultados: resultadosDescarga,
-      descargasExitosas: documentosDescargados,
-      totalDocumentos: documentosEncontrados,
-      encontrados: documentosEncontrados,
-      descargados: documentosDescargados,
-      fallidos: documentosFallidos
-    };
-
+    return resumenFinal;
   } catch (error) {
     log.error(`Error fatal en descarga SECOP II: ${error.message}`);
-
-    // Captura de pantalla del error
     await page.screenshot({
       path: path.join(SCREENSHOTS_DIR, `secop_error_${codigoContrato}_${Date.now()}.png`),
       fullPage: true
-    });
-
+    }).catch(() => null);
     throw error;
   } finally {
     await browser.close();
@@ -1035,4 +1873,23 @@ if (require.main === module) {
     });
 }
 
-module.exports = { descargarDocumentosSecop };
+module.exports = {
+  descargarDocumentosSecop,
+  descubrirYDescargarSeccion5,
+  descargarPlanDePagos,
+  esperarSeccion5Segura,
+  extraerPdfsDeZip,
+  extraerPdfsRequeridosDeZip,
+  extraerPdfsDeArchivoComprimido,
+  guardarPdfConDeduplicacion,
+  conservarArchivoOriginal,
+  validarIntegridadPdf,
+  calcularSha256Buffer,
+  calcularSha256Archivo,
+  cargarHashesExistentes,
+  esControlSoloLectura,
+  esCandidatoDescargaS5,
+  clasificarNombreDocumento,
+  ejecutarConReintentoControlado,
+  evaluarResultadoDescarga
+};
