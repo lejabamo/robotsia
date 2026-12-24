@@ -517,9 +517,9 @@ function evaluarResultadoDescarga({
     seccionesNoVerificadas.some(s => (typeof s === 'string' ? s : s.seccion) === 'SECCION_5')
   );
   const cubiertos = documentosDescargados + documentosDuplicados;
-  const descargaParcial = documentosDescargados > 0 && (documentosFallidos > 0 || cubiertos < documentosEncontrados);
+  const descargaParcial = cubiertos > 0 && (documentosFallidos > 0 || cubiertos < documentosEncontrados);
   const exito =
-    documentosDescargados > 0 &&
+    cubiertos > 0 &&
     documentosFallidos === 0 &&
     !coberturaNoVerificada &&
     !seccion5NoVerificada &&
@@ -528,7 +528,7 @@ function evaluarResultadoDescarga({
   return {
     exito,
     resultados: resultadosDescarga,
-    descargasExitosas: documentosDescargados,
+    descargasExitosas: cubiertos,
     totalDocumentos: documentosEncontrados,
     encontrados: documentosEncontrados,
     descargados: documentosDescargados,
@@ -795,13 +795,17 @@ async function descubrirYDescargarSeccion5({
           });
         }
 
+        const hayPdfsValidosEnComprimido = extraccion.extraidos.length + extraccion.duplicados.length > 0;
         for (const corr of extraccion.corruptos) {
-          resumenS5.fallidos++;
+          if (!hayPdfsValidosEnComprimido) {
+            resumenS5.fallidos++;
+          }
           resultadosDescarga.push({
-            indice: 'S5-CORRUPTO',
+            indice: hayPdfsValidosEnComprimido ? 'S5-CORRUPTO-INTERNO' : 'S5-CORRUPTO',
             nombre: corr.nombre,
             tamano_bytes: 0,
             exito: false,
+            advertencia: hayPdfsValidosEnComprimido,
             error: `${corr.codigo}: ${corr.error}`,
             codigoError: corr.codigo
           });
@@ -961,10 +965,8 @@ async function intentarDescargarAdjuntoPago({
       }
     }
 
-    if (http403Detectado) {
-      throw crearErrorConCodigo('HTTP_403', ultimoErrorHttp || 'Acceso denegado (403) al descargar adjunto del Plan de Pagos');
-    }
-
+    // En SECOP II context.request puede recibir 403 mientras iframe-fetch/click descargan el PDF;
+    // continuamos a las demás vías y solo lanzamos HTTP_403 si todas fallan.
     if (rawFrameNow && typeof rawFrameNow.evaluate === 'function') {
       const b64 = await rawFrameNow.evaluate(async (u) => {
         const toB64 = (bytes) => {
@@ -1021,9 +1023,9 @@ async function intentarDescargarAdjuntoPago({
 
       if (b64 && !b64.error) {
         if (b64.status === 403) {
-          throw crearErrorConCodigo('HTTP_403', `Acceso denegado (403) en iframe-fetch para Pago #${pIdx + 1}`);
-        }
-        if (b64.len > 0 && b64.b64) {
+          http403Detectado = true;
+          ultimoErrorHttp = `HTTP 403 en iframe-fetch para Pago #${pIdx + 1}`;
+        } else if (b64.len > 0 && b64.b64) {
           const bufF = Buffer.from(b64.b64, 'base64');
           const mFnF = (b64.cd || '').match(/filename\*?=(?:UTF-8''|")?([^";\r\n]+)/i);
           const origF = sanitizarNombreArchivo(mFnF ? decodeURIComponent(mFnF[1].replace(/"/g, '')) : fallbackName, fallbackName);
@@ -1122,6 +1124,10 @@ async function intentarDescargarAdjuntoPago({
     const mFn = cd.match(/filename\*?=(?:UTF-8''|")?([^";\r\n]+)/i);
     const orig = sanitizarNombreArchivo(mFn ? decodeURIComponent(mFn[1].replace(/"/g, '')) : fallbackName, fallbackName);
     return { buffer: buf, filename: orig, expectedContentLength: cl };
+  }
+
+  if (http403Detectado) {
+    throw crearErrorConCodigo('HTTP_403', ultimoErrorHttp || `Acceso denegado (403) en Plan de Pagos (Pago #${pIdx + 1})`);
   }
 
   throw crearErrorConCodigo('DESCARGA_NO_VERIFICADA', ultimoErrorHttp || `Plan de Pagos (Pago #${pIdx + 1}) enlace[${j}] no produjo PDF`);
