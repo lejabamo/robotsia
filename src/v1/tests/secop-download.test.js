@@ -10,6 +10,7 @@ process.env.SIMULATION_MODE = 'true';
 const {
   descubrirYDescargarSeccion5,
   descargarPlanDePagos,
+  esperarSeccion7Segura,
   extraerPdfsDeZip,
   extraerPdfsDeArchivoComprimido,
   validarIntegridadPdf,
@@ -608,5 +609,73 @@ describe('secop-download.js - Corrección integrada S5, Plan de Pagos e integrid
     expect(pagos.duplicados).toBe(0);
     expect(pagos.fallidos).toBe(0);
     expect(innerTextSpy).toHaveBeenCalledWith({ timeout: 1500 });
+  });
+
+  test('11. esperarSeccion7Segura reintenta clic en #stepDiv_7 cuando el primer intento no carga la Sección 7', async () => {
+    let intento = 0;
+    const stepDiv7 = {
+      first: jest.fn().mockReturnThis(),
+      count: jest.fn().mockResolvedValue(1),
+      click: jest.fn().mockImplementation(async () => { intento++; }),
+      getAttribute: jest.fn().mockImplementation(async () => (intento >= 2 ? 'LeftMenuButtonOn Black' : 'LeftMenuButton'))
+    };
+    const workPage = {
+      locator: jest.fn().mockImplementation((sel) => {
+        if (sel === '#stepDiv_7') return stepDiv7;
+        if (sel === '[id^="lnkDownloadExecutionDocument_"]') {
+          return { count: jest.fn().mockImplementation(async () => (intento >= 2 ? 3 : 0)) };
+        }
+        if (sel === '[id^="lnkInvoiceDetailLinkGen_"]') {
+          return { count: jest.fn().mockImplementation(async () => (intento >= 2 ? 1 : 0)) };
+        }
+        return {
+          first: () => ({ waitFor: jest.fn().mockResolvedValue(intento >= 2) })
+        };
+      }),
+      waitForResponse: jest.fn().mockImplementation(async () => (intento >= 2 ? { status: () => 200 } : null)),
+      waitForTimeout: jest.fn().mockResolvedValue(undefined)
+    };
+
+    const res = await esperarSeccion7Segura(workPage, { waitTimeoutMs: 50, maxIntentos: 2, logger: silentLogger });
+    expect(res.disponible).toBe(true);
+    expect(res.ejecucionPresente).toBe(true);
+    expect(res.pagosPresentes).toBe(true);
+    expect(res.intentos).toBe(2);
+    expect(stepDiv7.click).toHaveBeenCalledTimes(2);
+  });
+
+  test('12. Si Sección 7 no carga, evaluarResultadoDescarga marca coberturaNoVerificada y exito=false', async () => {
+    const stepDiv7 = {
+      first: jest.fn().mockReturnThis(),
+      count: jest.fn().mockResolvedValue(1),
+      click: jest.fn().mockResolvedValue(undefined),
+      getAttribute: jest.fn().mockResolvedValue('LeftMenuButton')
+    };
+    const workPage = {
+      locator: jest.fn().mockImplementation((sel) => {
+        if (sel === '#stepDiv_7') return stepDiv7;
+        if (sel === '[id^="lnkDownloadExecutionDocument_"]' || sel === '[id^="lnkInvoiceDetailLinkGen_"]') {
+          return { count: jest.fn().mockResolvedValue(0) };
+        }
+        return { first: () => ({ waitFor: jest.fn().mockResolvedValue(false) }) };
+      }),
+      waitForResponse: jest.fn().mockResolvedValue(null),
+      waitForTimeout: jest.fn().mockResolvedValue(undefined)
+    };
+
+    const cargaS7 = await esperarSeccion7Segura(workPage, { waitTimeoutMs: 50, maxIntentos: 2, logger: silentLogger });
+    expect(cargaS7.disponible).toBe(false);
+    expect(cargaS7.motivo).toBe('S7_NO_CARGADA');
+
+    const resumen = evaluarResultadoDescarga({
+      resultadosDescarga: [{ indice: 'S5-CDP', nombre: 'cdp.pdf', exito: true }],
+      documentosEncontrados: 1,
+      documentosDescargados: 1,
+      documentosFallidos: 0,
+      seccionesNoVerificadas: [{ seccion: 'SECCION_7', estado: 'NO_VERIFICADA', motivo: cargaS7.motivo }],
+      seccion5: { verificada: true }
+    });
+    expect(resumen.exito).toBe(false);
+    expect(resumen.coberturaNoVerificada).toBe(true);
   });
 });

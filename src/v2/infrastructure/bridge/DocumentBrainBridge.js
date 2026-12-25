@@ -8,6 +8,7 @@ const { SqliteExpedienteRepository } = require('../persistence/SqliteExpedienteR
 const { normalizeContractCode } = require('../classification/CuentaPeriodoResolver');
 const { LocalPdfOcrAdapter } = require('../ocr/LocalPdfOcrAdapter');
 const TipoDocumentalCatalog = require('../../core/expediente/domain/valueObjects/TipoDocumentalCatalog');
+const CuentaCobroPolicy = require('../../core/expediente/domain/valueObjects/CuentaCobroPolicy');
 
 const { CODIGOS } = TipoDocumentalCatalog;
 
@@ -82,6 +83,7 @@ function resolveSolicitudDownloadDir({
         throw new Error('INVALID_CONTRACT_CODE_FOR_STORAGE');
     }
     const cuentaNum = parseCuentaSolicitada(numeroCuentaSolicitada);
+    const cuentasLista = parseCuentasSolicitadas(numeroCuentaSolicitada);
     const cuentaTag = cuentaNum !== null ? `c${cuentaNum}` : 'cglobal';
     const isolatedFolderName = `sol_${sanitizePathSegment(String(solicitudId))}_${safeContrato}_${cuentaTag}`;
     const isolatedDir = validatePathWithinRoot(path.join(downloadsRoot, isolatedFolderName), downloadsRoot);
@@ -129,17 +131,16 @@ function listSolicitudLocalPdfs(downloadDir) {
         .sort((a, b) => a.nombreArchivo.localeCompare(b.nombreArchivo));
 }
 
+function parseCuentasSolicitadas(rawCuenta) {
+    return CuentaCobroPolicy.parsearCuentasSolicitadas(rawCuenta);
+}
+
 function parseCuentaSolicitada(rawCuenta) {
     if (typeof rawCuenta === 'number' && Number.isInteger(rawCuenta) && rawCuenta >= 1) {
         return rawCuenta;
     }
-    if (typeof rawCuenta === 'string') {
-        const m = rawCuenta.match(/\d+/);
-        if (m) {
-            const n = parseInt(m[0], 10);
-            if (n >= 1 && n <= 24) return n;
-        }
-    }
+    const lista = parseCuentasSolicitadas(rawCuenta);
+    if (lista.length > 0) return lista[0];
     return null;
 }
 
@@ -173,7 +174,8 @@ async function analizarExpedienteDesdeDirectorio({
     pdfParseFn = null,
     ocrAdapter = null,
     enableOcr = undefined,
-    expectedVersion = null
+    expectedVersion = null,
+    onProgress = null
 }) {
     const safeDir = validatePathWithinRoot(downloadDir, allowedRootDir);
     if (!fs.existsSync(safeDir)) {
@@ -181,6 +183,7 @@ async function analizarExpedienteDesdeDirectorio({
     }
 
     const cuentaNum = parseCuentaSolicitada(numeroCuentaSolicitada);
+    const cuentasLista = parseCuentasSolicitadas(numeroCuentaSolicitada);
     const entries = fs.readdirSync(safeDir, { withFileTypes: true })
         .filter(e => e.isFile() && e.name.toLowerCase().endsWith('.pdf'))
         .map(e => e.name)
@@ -199,7 +202,14 @@ async function analizarExpedienteDesdeDirectorio({
 
     const documentosEntrada = [];
     const ocrResumen = [];
+    const totalFiles = entries.length || 1;
+    let processedFiles = 0;
     for (const fileName of entries) {
+        processedFiles++;
+        if (typeof onProgress === 'function') {
+            const pct = Math.min(85, 15 + Math.round((processedFiles / totalFiles) * 70));
+            try { await onProgress(pct, `PDF ${processedFiles}/${totalFiles}`); } catch (_e) {}
+        }
         const fullPath = validatePathWithinRoot(path.join(safeDir, fileName), safeDir);
         const buf = fs.readFileSync(fullPath);
         const hashFisico = crypto.createHash('sha256').update(buf).digest('hex');
@@ -292,10 +302,16 @@ async function analizarExpedienteDesdeDirectorio({
         llmProvider
     });
 
+    if (typeof onProgress === 'function') {
+        try { await onProgress(92, 'Motor V2'); } catch (_e) {}
+    }
+
     const analysisResult = await useCase.ejecutar({
         solicitudId,
         codigoContrato,
         numeroCuentaSolicitada: cuentaNum,
+        cuentasSolicitadas: cuentasLista.length > 0 ? cuentasLista : cuentaNum,
+        aplicarPoliticaCuentasCobro: cuentasLista.length > 0,
         documentosEntrada,
         expectedVersion
     });
@@ -661,6 +677,7 @@ module.exports = {
     listSolicitudLocalPdfs,
     computeFileSha256,
     parseCuentaSolicitada,
+    parseCuentasSolicitadas,
     assertExternalAccessPolicy,
     OPERATIONAL_STATUS,
     SIA_REQUIRED_UPLOAD_SLOTS

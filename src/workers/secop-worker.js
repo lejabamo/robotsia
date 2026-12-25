@@ -71,9 +71,22 @@ async function procesarDescargaSecop(job, deps = {}) {
     // Mantener fallback seguro dentro de downloadsRoot
   }
 
-  const resultado = await descargarFn(contrato, outputDir, { readOnly: true });
+  const hasUpdateProgress = typeof job?.updateProgress === 'function';
+  const emitSecopProgress = async (pct, detalle) => {
+    if (!hasUpdateProgress) return;
+    try {
+      await job.updateProgress({ solicitudId, fase: 'descarga', pct, detalle });
+    } catch (_e) {}
+  };
+  await emitSecopProgress(10, 'Iniciando SECOP II');
+
+  const downloadOpts = hasUpdateProgress
+    ? { readOnly: true, onProgress: emitSecopProgress }
+    : { readOnly: true };
+  const resultado = await descargarFn(contrato, outputDir, downloadOpts);
 
   if (resultado.exito) {
+    await emitSecopProgress(100, 'Completado');
     // Encadenar a pdf-validation deteniendo tras el análisis V2 para supervisión/aprobación humana obligatoria
     await transicionarFn(solicitudId, 'descarga_completada', {
       downloadDir: outputDir,

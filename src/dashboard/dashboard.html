@@ -806,6 +806,83 @@
     .timeline-step.blocked::after { background: linear-gradient(90deg, #9333ea, var(--bg-4)); }
     .timeline-step.blocked .timeline-label { color: #6b21a8; font-weight: 700; }
 
+    @keyframes timelinePulse {
+      0%, 100% { opacity: 1; }
+      50% { opacity: 0.65; }
+    }
+
+    .timeline-progress {
+      width: 74px;
+      height: 6px;
+      border-radius: 999px;
+      background: #e5e7eb;
+      overflow: hidden;
+      margin-top: 6px;
+    }
+
+    .timeline-progress-fill {
+      height: 100%;
+      width: 0%;
+      border-radius: 999px;
+      transition: width 0.35s ease;
+    }
+
+    .timeline-step.done .timeline-progress-fill {
+      background: var(--success-solid);
+    }
+
+    .timeline-step.current .timeline-progress-fill {
+      background: linear-gradient(90deg, var(--cauca-orange), #fb923c);
+    }
+
+    .timeline-step.current.is-processing .timeline-progress-fill {
+      animation: timelinePulse 1.5s ease-in-out infinite;
+    }
+
+    .timeline-step.paused .timeline-dot {
+      background: #fef3c7;
+      border-color: #d97706;
+      box-shadow: 0 0 0 4px rgba(217, 119, 6, 0.16);
+    }
+    .timeline-step.paused::after { background: linear-gradient(90deg, #d97706, var(--bg-4)); }
+    .timeline-step.paused .timeline-label { color: #b45309; font-weight: 700; }
+    .timeline-step.paused .timeline-progress-fill {
+      background: #d97706;
+    }
+
+    .timeline-step.error .timeline-dot {
+      background: #fee2e2;
+      border-color: #dc2626;
+      box-shadow: 0 0 0 4px rgba(220, 38, 38, 0.16);
+    }
+    .timeline-step.error::after { background: linear-gradient(90deg, #dc2626, var(--bg-4)); }
+    .timeline-step.error .timeline-label { color: #b91c1c; font-weight: 700; }
+    .timeline-step.error .timeline-progress-fill {
+      background: #dc2626;
+    }
+
+    .timeline-step.blocked .timeline-progress-fill {
+      background: #9333ea;
+    }
+
+    .timeline-progress-meta {
+      font-size: 0.68rem;
+      font-weight: 700;
+      color: var(--text-3);
+      margin-top: 3px;
+      text-align: center;
+      max-width: 88px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .timeline-step.done .timeline-progress-meta { color: var(--success); }
+    .timeline-step.current .timeline-progress-meta { color: var(--cauca-orange-dark); }
+    .timeline-step.paused .timeline-progress-meta { color: #b45309; }
+    .timeline-step.error .timeline-progress-meta { color: #b91c1c; }
+    .timeline-step.blocked .timeline-progress-meta { color: #6b21a8; }
+
     /* ====== LOGIN INSTITUCIONAL ====== */
     .login-page {
       min-height: 100vh;

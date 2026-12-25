@@ -44,6 +44,15 @@ async function procesarValidacionPdf(job, deps = {}) {
 
   await transicionarFn(solicitudId, 'validando_pdfs');
 
+  const hasUpdateProgress = typeof job?.updateProgress === 'function';
+  const emitAnalisisProgress = async (pct, detalle) => {
+    if (!hasUpdateProgress) return;
+    try {
+      await job.updateProgress({ solicitudId, fase: 'validacion', pct, detalle });
+    } catch (_e) {}
+  };
+  await emitAnalisisProgress(5, 'Iniciando validación');
+
   // 1. Validar ruta contra path traversal
   const safeDownloadDir = validatePathWithinRoot(downloadDir, downloadsRoot);
   if (!fs.existsSync(safeDownloadDir)) {
@@ -66,7 +75,13 @@ async function procesarValidacionPdf(job, deps = {}) {
   // 2. Validación física y compresión NO destructiva (originales intactos, derivados en _derived/)
   const resultadoPdf = await validarPdfsFn(archivos, {
     maxSizeBytes: deps.maxSizeBytes,
-    compressorFn: deps.compressorFn
+    compressorFn: deps.compressorFn,
+    onProgress: hasUpdateProgress
+      ? (actual, total) => emitAnalisisProgress(
+          5 + Math.round((actual / Math.max(1, total)) * 20),
+          `PDF ${actual}/${total}`
+        )
+      : null
   });
 
   // 3. Invocar punto único del Cerebro Documental V2 sobre originales inmutables
@@ -91,8 +106,15 @@ async function procesarValidacionPdf(job, deps = {}) {
     pdfParseFn: deps.pdfParseFn || null,
     ocrAdapter: deps.ocrAdapter || null,
     enableOcr: deps.enableOcr,
-    expectedVersion: job.data.expectedVersion ?? null
+    expectedVersion: job.data.expectedVersion ?? null,
+    onProgress: hasUpdateProgress
+      ? (pct, detalle) => emitAnalisisProgress(
+          Math.min(95, Math.max(25, Math.round(25 + ((Number(pct) || 0) / 100) * 70))),
+          detalle
+        )
+      : null
   });
+  await emitAnalisisProgress(100, 'Análisis listo');
 
   if (Array.isArray(brainResult.ocrResumen) && brainResult.ocrResumen.length > 0) {
     auditoriaRepo.registrar(

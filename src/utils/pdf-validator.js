@@ -73,13 +73,18 @@ async function validarYComprimirPDFs(rutasPdf, options = {}) {
   const maxSizeBytes = options.maxSizeBytes || MAX_SIZE_BYTES;
   const maxSizeMB = maxSizeBytes / (1024 * 1024);
   const compressorFn = options.compressorFn || defaultGhostscriptCompressor;
+  const onProgress = typeof options.onProgress === 'function' ? options.onProgress : null;
 
   log.info(`Validando ${rutasPdf.length} archivos PDF (límite: ${maxSizeMB.toFixed(2)} MB)`);
 
   const resultados = [];
 
-  for (const rutaPdf of rutasPdf) {
+  for (let i = 0; i < rutasPdf.length; i++) {
+    const rutaPdf = rutasPdf[i];
     const nombreArchivo = path.basename(rutaPdf);
+    if (onProgress) {
+      try { await onProgress(i + 1, rutasPdf.length, nombreArchivo); } catch (_e) {}
+    }
 
     if (!fs.existsSync(rutaPdf)) {
       log.error(`Archivo no encontrado: ${nombreArchivo}`);
@@ -147,6 +152,39 @@ async function validarYComprimirPDFs(rutasPdf, options = {}) {
     const derivedDir = path.join(path.dirname(rutaPdf), DERIVED_SUBDIR_NAME);
     fs.mkdirSync(derivedDir, { recursive: true });
 
+    const uncompressibleMarker = path.join(derivedDir, `${hashOriginal.slice(0, 12)}_uncompressible.json`);
+    let cachedUncompressible = false;
+    if (fs.existsSync(uncompressibleMarker)) {
+      try {
+        const markerData = JSON.parse(fs.readFileSync(uncompressibleMarker, 'utf8'));
+        if (markerData && markerData.hashOriginal === hashOriginal && Number(markerData.maxSizeBytes) === Number(maxSizeBytes)) {
+          cachedUncompressible = true;
+        }
+      } catch (_e) {}
+    }
+    if (cachedUncompressible) {
+      log.warn(`Omitiendo recompresión repetida (caché negativa): ${nombreArchivo}`);
+      resultados.push({
+        archivo: nombreArchivo,
+        ruta: rutaPdf,
+        rutaOriginal: rutaPdf,
+        rutaDerivado: null,
+        hashOriginal,
+        hashDerivado: null,
+        tamanoOriginalBytes: stats.size,
+        tamanoDerivadoBytes: 0,
+        tamanoOriginalMB: tamanoMB.toFixed(2),
+        metodoTransformacion: 'FAILED_COMPRESSION',
+        integridadDerivadoOk: false,
+        cumpleLimiteTamano: false,
+        comprimido: false,
+        exito: false,
+        cachedFailure: true,
+        error: `No se pudo generar derivado válido por debajo de ${maxSizeMB.toFixed(2)} MB. Requiere re-escaneo manual.`
+      });
+      continue;
+    }
+
     const nivelesCompresion = [
       { nombre: 'ebook', calidad: '/ebook', metodo: 'GHOSTSCRIPT_EBOOK' },
       { nombre: 'screen', calidad: '/screen', metodo: 'GHOSTSCRIPT_SCREEN' },
@@ -213,6 +251,17 @@ async function validarYComprimirPDFs(rutasPdf, options = {}) {
     }
 
     if (!comprimido) {
+      try {
+        fs.writeFileSync(
+          uncompressibleMarker,
+          JSON.stringify({
+            hashOriginal,
+            maxSizeBytes,
+            motivo: 'EXCEEDS_MAX_SIZE_ALL_LEVELS',
+            timestamp: new Date().toISOString()
+          })
+        );
+      } catch (_e) {}
       resultados.push({
         archivo: nombreArchivo,
         ruta: rutaPdf,

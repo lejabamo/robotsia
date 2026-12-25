@@ -248,6 +248,21 @@ async function getJobsCola(queueName, tipo = 'all', limite = 20) {
 }
 
 /**
+ * Busca si ya existe un job activo o en espera para una solicitud en una cola.
+ */
+async function buscarJobActivoOEnEsperaPorSolicitud(queueName, solicitudId, options = {}) {
+  const queue = queues[queueName];
+  if (!queue) return null;
+  const targetId = Number(solicitudId);
+  const includeActive = options.includeActive !== false;
+  const [active, waiting] = await Promise.all([
+    includeActive ? queue.getActive(0, 50) : Promise.resolve([]),
+    queue.getWaiting(0, 50)
+  ]);
+  return [...active, ...waiting].find(j => Number(j?.data?.solicitudId) === targetId) || null;
+}
+
+/**
  * Reintenta un job fallido.
  */
 async function reintentarJob(queueName, jobId) {
@@ -276,6 +291,7 @@ function getQueues() { return queues; }
 module.exports = {
   initQueues,
   agregarJob,
+  buscarJobActivoOEnEsperaPorSolicitud,
   transicionar,
   getEstadoColas,
   getJobsCola,

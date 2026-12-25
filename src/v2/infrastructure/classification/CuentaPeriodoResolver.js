@@ -1,4 +1,5 @@
 const TipoDocumentalCatalog = require('../../core/expediente/domain/valueObjects/TipoDocumentalCatalog');
+const CuentaCobroPolicy = require('../../core/expediente/domain/valueObjects/CuentaCobroPolicy');
 const { SECURITY_FLAGS } = require('../security/DocumentTextSanitizer');
 const { buildSafeEvidenceText } = require('./RuleBasedDocumentClassifier');
 
@@ -324,14 +325,14 @@ function extractExplicitAccountNumbers(safePages) {
         const text = page.safeText;
         if (!text) continue;
 
-        const multiCuentaRe = /\b(?:CUENTAS?|PAGOS?|CUOTAS?)\s+(?:DE\s+COBRO\s+)?(?:NO\.?|N[°º]\.?|#)?\s*0?(\d{1,2})\s*(?:Y|&|,)\s*0?(\d{1,2})\b/gi;
+        // Soporta listas y rangos agrupados: "CUENTAS 1 y 2", "CUENTAS 1, 2 y 3", "CUENTAS 1, 2, 3 y 4", "PAGOS 1 al 3"
+        const multiCuentaRe = /\b(?:CUENTAS?|PAGOS?|CUOTAS?)\s+(?:DE\s+COBRO\s+)?(?:NO\.?|N[°º]\.?|#)?\s*(0?\d{1,2}(?:\s*(?:,|Y|&|-|AL)\s*0?\d{1,2})+)\b/gi;
         let mm;
         while ((mm = multiCuentaRe.exec(text)) !== null) {
             const win = text.slice(Math.max(0, mm.index - 25), Math.min(text.length, mm.index + mm[0].length + 25));
             if (falseContextRe.test(win)) continue;
-            for (const rawNum of [mm[1], mm[2]]) {
-                const num = parseInt(rawNum, 10);
-                if (num >= 1 && num <= 36 && !matches.has(num)) {
+            for (const num of CuentaCobroPolicy.parsearCuentasSolicitadas(mm[1])) {
+                if (num >= 1 && num <= MAX_REASONABLE_ACCOUNT_NUMBER && !matches.has(num)) {
                     matches.set(num, { numeroCuenta: num, regla: 'EXPLICIT_CUENTA_CONSOLIDADA', pagina: page.pageNumber, fragmento: mm[0] });
                 }
             }
@@ -677,20 +678,39 @@ class CuentaPeriodoResolver {
         // 3. Resolución de cuenta (solo si el tipo documental requiere pertinencia de cuenta)
         const aplicaCuenta = TipoDocumentalCatalog.requierePertinenciaCuenta(tipoDocumental);
         let numeroCuentaDetectada = null;
+        let cuentasDetectadas = [];
+        let esDocumentoAgrupado = false;
         let origenPertinenciaCuenta = aplicaCuenta ? PERTINENCIA_CUENTA_ORIGEN.INDETERMINATE : null;
 
         if (aplicaCuenta) {
             const explicitAccounts = extractExplicitAccountNumbers(targetAccountPages);
+            const hasConsolidatedTag = explicitAccounts.length > 1 && explicitAccounts.some(a => a.regla === 'EXPLICIT_CUENTA_CONSOLIDADA');
+            const solNum = numeroCuentaSolicitada !== null && numeroCuentaSolicitada !== undefined ? Number(numeroCuentaSolicitada) : null;
 
             if (tipoDocumental === CODIGOS.COMPROBANTE_EGRESO) {
                 // RESTRICCIÓN OBLIGATORIA: Jamás inferir cuenta de un CE por su fecha de pago.
                 if (explicitAccounts.length === 1) {
                     numeroCuentaDetectada = explicitAccounts[0].numeroCuenta;
+                    cuentasDetectadas = [numeroCuentaDetectada];
                     origenPertinenciaCuenta = PERTINENCIA_CUENTA_ORIGEN.EXPLICIT;
                     evidencias.push(Object.freeze({
                         regla: explicitAccounts[0].regla,
                         pagina: explicitAccounts[0].pagina,
                         fragmento: explicitAccounts[0].fragmento
+                    }));
+                } else if (explicitAccounts.length > 1 && hasConsolidatedTag) {
+                    cuentasDetectadas = explicitAccounts.map(a => a.numeroCuenta);
+                    esDocumentoAgrupado = true;
+                    const consolidadaMatch = solNum !== null
+                        ? explicitAccounts.find(a => a.numeroCuenta === solNum)
+                        : explicitAccounts[0];
+                    const chosen = consolidadaMatch || explicitAccounts[0];
+                    numeroCuentaDetectada = chosen.numeroCuenta;
+                    origenPertinenciaCuenta = PERTINENCIA_CUENTA_ORIGEN.EXPLICIT;
+                    evidencias.push(Object.freeze({
+                        regla: chosen.regla,
+                        pagina: chosen.pagina,
+                        fragmento: chosen.fragmento
                     }));
                 } else if (explicitAccounts.length > 1) {
                     contradictions.push(Object.freeze({
@@ -720,11 +740,12 @@ class CuentaPeriodoResolver {
                 }
 
                 if (explicitAccounts.length > 1) {
-                    const solNum = numeroCuentaSolicitada !== null && numeroCuentaSolicitada !== undefined ? Number(numeroCuentaSolicitada) : null;
-                    const consolidadaMatch = solNum !== null && explicitAccounts.some(a => a.regla === 'EXPLICIT_CUENTA_CONSOLIDADA')
-                        ? explicitAccounts.find(a => a.numeroCuenta === solNum)
+                    const consolidadaMatch = hasConsolidatedTag
+                        ? ((solNum !== null ? explicitAccounts.find(a => a.numeroCuenta === solNum) : null) || explicitAccounts[0])
                         : null;
                     if (consolidadaMatch) {
+                        cuentasDetectadas = explicitAccounts.map(a => a.numeroCuenta);
+                        esDocumentoAgrupado = true;
                         numeroCuentaDetectada = consolidadaMatch.numeroCuenta;
                         origenPertinenciaCuenta = PERTINENCIA_CUENTA_ORIGEN.EXPLICIT;
                         evidencias.push(Object.freeze({
@@ -755,6 +776,7 @@ class CuentaPeriodoResolver {
                         origenPertinenciaCuenta = PERTINENCIA_CUENTA_ORIGEN.INDETERMINATE;
                     } else {
                         numeroCuentaDetectada = explicitNum;
+                        cuentasDetectadas = [explicitNum];
                         origenPertinenciaCuenta = PERTINENCIA_CUENTA_ORIGEN.EXPLICIT;
                         evidencias.push(Object.freeze({
                             regla: explicitAccounts[0].regla,
@@ -764,6 +786,7 @@ class CuentaPeriodoResolver {
                     }
                 } else if (inferredResult.numeroCuenta !== null && inferredResult.contradictions.length === 0) {
                     numeroCuentaDetectada = inferredResult.numeroCuenta;
+                    cuentasDetectadas = [numeroCuentaDetectada];
                     origenPertinenciaCuenta = PERTINENCIA_CUENTA_ORIGEN.INFERRED;
                     if (inferredResult.evidencia) {
                         evidencias.push(inferredResult.evidencia);
@@ -778,7 +801,9 @@ class CuentaPeriodoResolver {
         // 4. Coincidencia contra cuenta solicitada
         let coincideCuentaSolicitada = null;
         if (typeof numeroCuentaSolicitada === 'number' && numeroCuentaSolicitada >= 1 && aplicaCuenta) {
-            if (numeroCuentaDetectada !== null) {
+            if (cuentasDetectadas.length > 0) {
+                coincideCuentaSolicitada = cuentasDetectadas.includes(numeroCuentaSolicitada);
+            } else if (numeroCuentaDetectada !== null) {
                 coincideCuentaSolicitada = numeroCuentaDetectada === numeroCuentaSolicitada;
             } else {
                 coincideCuentaSolicitada = null;
@@ -791,6 +816,8 @@ class CuentaPeriodoResolver {
             coincideContrato,
             relacionContrato,
             numeroCuentaDetectada,
+            cuentasDetectadas: Object.freeze(cuentasDetectadas),
+            esDocumentoAgrupado,
             origenPertinenciaCuenta,
             periodoDesde: periodInfo.periodoDesde,
             periodoHasta: periodInfo.periodoHasta,

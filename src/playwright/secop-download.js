@@ -29,6 +29,7 @@ require('dotenv').config();
 const { conReintentos, esperar } = require('../utils/helpers');
 const { evaluateSecopAccess, isRestrictedEnvironment } = require('../config/integration-controls');
 const { workflowLogger } = require('../utils/logger');
+const CuentaCobroPolicy = require('../v2/core/expediente/domain/valueObjects/CuentaCobroPolicy');
 
 const log = workflowLogger('WF-02');
 const SCREENSHOTS_DIR = path.join(__dirname, '../../screenshots');
@@ -598,6 +599,77 @@ async function esperarSeccion5Segura(workPage, options = {}) {
     tablaPresente,
     ajaxOk: Boolean(r5),
     motivo: null
+  };
+}
+
+async function esperarSeccion7Segura(workPage, options = {}) {
+  const { waitTimeoutMs = 15000, maxIntentos = 2, logger = log } = options;
+  const stepDiv7 = workPage.locator('#stepDiv_7').first();
+
+  if ((await stepDiv7.count().catch(() => 0)) === 0) {
+    return {
+      disponible: false,
+      ejecucionPresente: false,
+      pagosPresentes: false,
+      activa: false,
+      ajaxOk: false,
+      intentos: 0,
+      motivo: 'S7_STEP_NO_ENCONTRADO'
+    };
+  }
+
+  let activa = false;
+  let ajaxOk = false;
+
+  for (let intento = 1; intento <= Math.max(1, maxIntentos); intento++) {
+    const resp7Promise = typeof workPage.waitForResponse === 'function'
+      ? workPage.waitForResponse(r => r.url().includes('StepManagerGoToStep') && r.status() === 200, { timeout: waitTimeoutMs }).catch(() => null)
+      : Promise.resolve(null);
+
+    await stepDiv7.click({ force: true });
+    const r7 = await resp7Promise;
+    if (r7) ajaxOk = true;
+
+    const s7Locator = workPage.locator('[id^="lnkDownloadExecutionDocument_"], [id^="lnkInvoiceDetailLinkGen_"]');
+    await s7Locator.first().waitFor({ state: 'attached', timeout: Math.min(waitTimeoutMs, 10000) }).catch(() => false);
+
+    const ejecucionCount = await workPage.locator('[id^="lnkDownloadExecutionDocument_"]').count().catch(() => 0);
+    const pagosCount = await workPage.locator('[id^="lnkInvoiceDetailLinkGen_"]').count().catch(() => 0);
+    const s7Class = (await stepDiv7.getAttribute('class').catch(() => '')) || '';
+    activa = /LeftMenuButtonOn/i.test(s7Class) || Boolean(r7);
+
+    logger.info(
+      `Sección 7 estado carga (intento ${intento}/${maxIntentos}): ajax=${Boolean(r7)}, activa=${activa}, docsEjecucion=${ejecucionCount}, pagos=${pagosCount}, class="${s7Class}".`
+    );
+
+    if (ejecucionCount > 0 || pagosCount > 0) {
+      return {
+        disponible: true,
+        ejecucionPresente: ejecucionCount > 0,
+        pagosPresentes: pagosCount > 0,
+        activa,
+        ajaxOk,
+        intentos: intento,
+        motivo: null
+      };
+    }
+
+    if (intento < maxIntentos) {
+      logger.warn(`Sección 7 sin documentos ni pagos tras intento ${intento}; reintentando clic en #stepDiv_7...`);
+      if (typeof workPage.waitForTimeout === 'function') {
+        await workPage.waitForTimeout(1500);
+      }
+    }
+  }
+
+  return {
+    disponible: false,
+    ejecucionPresente: false,
+    pagosPresentes: false,
+    activa,
+    ajaxOk,
+    intentos: Math.max(1, maxIntentos),
+    motivo: activa ? 'S7_SIN_DOCUMENTOS_NI_PAGOS' : 'S7_NO_CARGADA'
   };
 }
 
@@ -1437,7 +1509,12 @@ async function descargarDocumentosSecop(codigoContrato, outputDir, options = {})
 
   const defaultTimeout = parseInt(process.env.SECOP_TIMEOUT_MS || '60000', 10) || 60000;
   const defaultHeadless = process.env.SECOP_HEADLESS !== 'false';
-  const { headless = defaultHeadless, timeout = defaultTimeout } = options;
+  const { headless = defaultHeadless, timeout = defaultTimeout, onProgress = null } = options;
+  const reportProgress = async (pct, detalle) => {
+    if (typeof onProgress === 'function') {
+      try { await onProgress(pct, detalle); } catch (_e) {}
+    }
+  };
 
   fs.mkdirSync(outputDir, { recursive: true });
   fs.mkdirSync(SCREENSHOTS_DIR, { recursive: true });
@@ -1617,6 +1694,7 @@ async function descargarDocumentosSecop(codigoContrato, outputDir, options = {})
       path: path.join(SCREENSHOTS_DIR, `secop_login_${codigoContrato}.png`),
       fullPage: false
     });
+    await reportProgress(15, 'Login SECOP II');
 
     // Paso 2: Buscar contrato
     await conReintentos(async () => {
@@ -1672,6 +1750,7 @@ async function descargarDocumentosSecop(codigoContrato, outputDir, options = {})
       path: path.join(SCREENSHOTS_DIR, `secop_contrato_${codigoContrato}.png`),
       fullPage: true
     });
+    await reportProgress(30, 'Contrato encontrado');
 
     // Paso 3: Descargar documentos (Sección 5 + Ejecución + Plan de Pagos)
     const resultadosDescarga = [];
@@ -1684,6 +1763,7 @@ async function descargarDocumentosSecop(codigoContrato, outputDir, options = {})
 
     try {
       // Paso 3A: Sección 5 (Documentos del contrato)
+      await reportProgress(45, 'Sección 5');
       try {
         log.info("Navegando a la sección 5 'Documentos del contrato' (modo solo lectura)...");
         seccion5Resumen = await descubrirYDescargarSeccion5({
@@ -1728,13 +1808,25 @@ async function descargarDocumentosSecop(codigoContrato, outputDir, options = {})
       }
 
       // Paso 3B: Sección 7 (Ejecución del contrato)
+      await reportProgress(65, 'Ejecución S7');
       log.info("Navegando a la sección 'Ejecución del contrato' (modo solo lectura)...");
-      const stepDiv7 = workPage.locator('#stepDiv_7');
-      const navPromise = workPage.waitForNavigation({ waitUntil: 'domcontentloaded', timeout: 25000 }).catch(() => null);
-      await stepDiv7.click({ force: true });
-      await navPromise;
-      await workPage.waitForTimeout(5000);
-      log.info('Sección de Ejecución del contrato abierta.');
+      const cargaS7 = await esperarSeccion7Segura(workPage, { logger: log });
+      if (!cargaS7.disponible) {
+        log.warn(`Sección 7 'Ejecución del contrato' no verificable (${cargaS7.motivo}). Registrada como cobertura no verificada.`);
+        try {
+          if (typeof workPage.content === 'function') {
+            fs.mkdirSync(SCREENSHOTS_DIR, { recursive: true });
+            fs.writeFileSync(path.join(SCREENSHOTS_DIR, 'secop_s7_debug.html'), await workPage.content());
+          }
+        } catch (_e) {}
+        seccionesNoVerificadas.push({
+          seccion: 'SECCION_7',
+          estado: 'NO_VERIFICADA',
+          motivo: cargaS7.motivo || 'S7_NO_CARGADA'
+        });
+      } else {
+        log.info('Sección de Ejecución del contrato abierta.');
+      }
 
       const downloadLinks = workPage.locator('[id^="lnkDownloadExecutionDocument_"]');
       const count = await downloadLinks.count();
@@ -1836,6 +1928,7 @@ async function descargarDocumentosSecop(codigoContrato, outputDir, options = {})
       }
 
       // Paso 3C: Plan de Pagos (Sección 7)
+      await reportProgress(85, 'Plan de Pagos');
       try {
         const resumenPagos = await descargarPlanDePagos({
           workPage,
@@ -1887,6 +1980,7 @@ async function descargarDocumentosSecop(codigoContrato, outputDir, options = {})
       log.warn(`Documentos con error: ${fallidosStr}`);
     }
 
+    await reportProgress(100, 'Descarga lista');
     return resumenFinal;
   } catch (error) {
     log.error(`Error fatal en descarga SECOP II: ${error.message}`);
@@ -1927,11 +2021,20 @@ if (require.main === module) {
     });
 }
 
+function filtrarEnlacesPorPoliticaCuentas(candidatos = [], cuentasSolicitadas, tipoDocumental) {
+  const plan = CuentaCobroPolicy.calcularPlanCuentaCobro(cuentasSolicitadas);
+  return {
+    plan,
+    ...CuentaCobroPolicy.seleccionarDocumentosSegunPolitica(candidatos, plan, tipoDocumental)
+  };
+}
+
 module.exports = {
   descargarDocumentosSecop,
   descubrirYDescargarSeccion5,
   descargarPlanDePagos,
   esperarSeccion5Segura,
+  esperarSeccion7Segura,
   extraerPdfsDeZip,
   extraerPdfsRequeridosDeZip,
   extraerPdfsDeArchivoComprimido,
@@ -1945,5 +2048,6 @@ module.exports = {
   esCandidatoDescargaS5,
   clasificarNombreDocumento,
   ejecutarConReintentoControlado,
-  evaluarResultadoDescarga
+  evaluarResultadoDescarga,
+  filtrarEnlacesPorPoliticaCuentas
 };

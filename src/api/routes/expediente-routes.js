@@ -61,7 +61,7 @@ function createExpedienteRouter({
     }
   };
 
-  async function enqueueRealDocumentAnalysis(solicitud, reqUser, { motivoEvento = 'ANALISIS_DOCUMENTAL_SOLICITADO' } = {}) {
+  async function enqueueRealDocumentAnalysis(solicitud, reqUser, { motivoEvento = 'ANALISIS_DOCUMENTAL_SOLICITADO', allowWhenActive = false } = {}) {
     const cuentaNum = parseCuentaSolicitada(solicitud.numero_pago);
     const downloadDir = resolveSolicitudDownloadDir({
       downloadsRoot,
@@ -102,6 +102,16 @@ function createExpedienteRouter({
       reqUser.id,
       { totalPdfs: localPdfs.length, cuenta: cuentaNum }
     );
+
+    if (typeof queueManager.buscarJobActivoOEnEsperaPorSolicitud === 'function') {
+      const existingJob = await queueManager.buscarJobActivoOEnEsperaPorSolicitud('pdf-validation', solicitud.id, {
+        includeActive: !allowWhenActive
+      });
+      if (existingJob) {
+        emitUpdate(solicitud.id, { descripcion: 'Análisis documental V2 ya en curso' });
+        return { jobId: existingJob.id, totalPdfs: localPdfs.length, downloadDir, alreadyQueued: true };
+      }
+    }
 
     const job = await queueManager.agregarJob(
       'pdf-validation',
@@ -756,7 +766,8 @@ function createExpedienteRouter({
       let reanalisis = null;
       if (autoReanalizar !== false) {
         reanalisis = await enqueueRealDocumentAnalysis(solicitud, req.user, {
-          motivoEvento: 'REANALISIS_POST_RESOLUCION_CONFLICTO'
+          motivoEvento: 'REANALISIS_POST_RESOLUCION_CONFLICTO',
+          allowWhenActive: true
         });
       }
 
@@ -921,7 +932,17 @@ function createExpedienteRouter({
           });
         }
 
-        const job = await queueManager.agregarJob(
+        if (typeof queueManager.buscarJobActivoOEnEsperaPorSolicitud === 'function') {
+      const existingJob = await queueManager.buscarJobActivoOEnEsperaPorSolicitud('pdf-validation', solicitud.id, {
+        includeActive: !allowWhenActive
+      });
+      if (existingJob) {
+        emitUpdate(solicitud.id, { descripcion: 'Análisis documental V2 ya en curso' });
+        return { jobId: existingJob.id, totalPdfs: localPdfs.length, downloadDir, alreadyQueued: true };
+      }
+    }
+
+    const job = await queueManager.agregarJob(
           'sia-upload',
           {
             solicitudId,

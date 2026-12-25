@@ -1,6 +1,7 @@
 const ExpedienteSIA = require('../domain/ExpedienteSIA');
 const OrigenDocumento = require('../domain/valueObjects/OrigenDocumento');
 const TipoDocumentalCatalog = require('../domain/valueObjects/TipoDocumentalCatalog');
+const CuentaCobroPolicy = require('../domain/valueObjects/CuentaCobroPolicy');
 
 const {
     CODIGOS,
@@ -323,6 +324,8 @@ class AnalizarExpedienteDocumentalUseCase {
         solicitudId = null,
         codigoContrato,
         numeroCuentaSolicitada = null,
+        cuentasSolicitadas = null,
+        aplicarPoliticaCuentasCobro = false,
         documentosEntrada = [],
         inventarioConfig = null,
         contextoContratoExterno = {},
@@ -332,6 +335,21 @@ class AnalizarExpedienteDocumentalUseCase {
         const codigoContratoNorm = normalizeContractCodeLocal(codigoContrato);
         if (!codigoContratoNorm) {
             throw new Error('AnalizarExpedienteDocumentalUseCase requiere un codigoContrato válido');
+        }
+        const cuentasInput = cuentasSolicitadas !== null && cuentasSolicitadas !== undefined
+            ? cuentasSolicitadas
+            : numeroCuentaSolicitada;
+        const planCuentaCobro = CuentaCobroPolicy.calcularPlanCuentaCobro(cuentasInput);
+        const usarPoliticaCuentas = Boolean(
+            aplicarPoliticaCuentasCobro
+            || (cuentasSolicitadas !== null && cuentasSolicitadas !== undefined)
+            || Array.isArray(numeroCuentaSolicitada)
+            || (typeof numeroCuentaSolicitada === 'string' && /[,y\-]|al/i.test(numeroCuentaSolicitada))
+        );
+        if (numeroCuentaSolicitada === null && planCuentaCobro.valido) {
+            numeroCuentaSolicitada = planCuentaCobro.primeraCuenta;
+        } else if (typeof numeroCuentaSolicitada !== 'number' && planCuentaCobro.valido) {
+            numeroCuentaSolicitada = planCuentaCobro.primeraCuenta;
         }
 
         const effectiveExpedienteId = expedienteId || [
@@ -816,6 +834,8 @@ class AnalizarExpedienteDocumentalUseCase {
             resolvedSegments,
             inventario,
             numeroCuentaSolicitada,
+            planCuentaCobro,
+            usarPoliticaCuentas,
             relacionesDocumentales,
             decisionesHumanas: decisionesHumanasPrevias,
             pushAnomalia
@@ -863,11 +883,22 @@ class AnalizarExpedienteDocumentalUseCase {
         }
 
         const motivosBloqueo = [];
-        const VALID_SATISFIED_SLOTS = new Set(['PERTINENT_OK', 'COMPLEMENTARY_PAYMENTS_OK', 'HUMAN_RESOLVED_OK']);
+        const VALID_SATISFIED_SLOTS = new Set(['PERTINENT_OK', 'COMPLEMENTARY_PAYMENTS_OK', 'HUMAN_RESOLVED_OK', 'NOT_APPLICABLE']);
         for (const tipoObl of inventario.obligatorios) {
-            const slotKey = TipoDocumentalCatalog.requierePertinenciaCuenta(tipoObl) && numeroCuentaSolicitada !== null
+            const requiereCuenta = TipoDocumentalCatalog.requierePertinenciaCuenta(tipoObl);
+            const politicaActiva = Boolean(usarPoliticaCuentas && planCuentaCobro && planCuentaCobro.valido && requiereCuenta);
+            let slotKey = requiereCuenta && numeroCuentaSolicitada !== null
                 ? `${tipoObl}::CUENTA_${numeroCuentaSolicitada}`
                 : `${tipoObl}::GLOBAL`;
+            if (politicaActiva) {
+                if (tipoObl === CODIGOS.COMPROBANTE_EGRESO) {
+                    slotKey = !planCuentaCobro.requiereComprobanteEgreso
+                        ? `${tipoObl}::CUENTA_${planCuentaCobro.primeraCuenta}`
+                        : `${tipoObl}::CUENTA_${planCuentaCobro.cuentaComprobanteRequerida}`;
+                } else {
+                    slotKey = `${tipoObl}::CUENTA_${planCuentaCobro.cuentasInformesRequeridas.join('_')}`;
+                }
+            }
             const slotInfo = seleccionActivaPorSlot[slotKey];
             if (!slotInfo || !VALID_SATISFIED_SLOTS.has(slotInfo.estadoSlot)) {
                 motivosBloqueo.push(slotInfo?.motivoBloqueo || `MISSING_MANDATORY_SLOT:${slotKey}`);
@@ -1025,6 +1056,7 @@ class AnalizarExpedienteDocumentalUseCase {
             solicitudId,
             codigoContrato: codigoContratoNorm,
             numeroCuentaSolicitada,
+            politicaCuentaCobro: planCuentaCobro,
             inventarioVersion: inventario.versionId,
             resumen,
             evaluacionEstado,
@@ -1259,6 +1291,8 @@ class AnalizarExpedienteDocumentalUseCase {
         resolvedSegments,
         inventario,
         numeroCuentaSolicitada,
+        planCuentaCobro = null,
+        usarPoliticaCuentas = false,
         relacionesDocumentales,
         decisionesHumanas = [],
         pushAnomalia
@@ -1323,12 +1357,35 @@ class AnalizarExpedienteDocumentalUseCase {
         const allSlotTypes = [...inventario.obligatorios, ...inventario.opcionales];
 
         for (const tipo of allSlotTypes) {
-            const esObligatorio = inventario.obligatorios.includes(tipo);
+            let esObligatorio = inventario.obligatorios.includes(tipo);
             const cardinalidad = TipoDocumentalCatalog.obtenerCardinalidad(tipo);
             const requiereCuenta = TipoDocumentalCatalog.requierePertinenciaCuenta(tipo);
-            const slotKey = requiereCuenta && numeroCuentaSolicitada !== null
+            const politicaActiva = Boolean(usarPoliticaCuentas && planCuentaCobro && planCuentaCobro.valido && requiereCuenta);
+
+            let slotKey = requiereCuenta && numeroCuentaSolicitada !== null
                 ? `${tipo}::CUENTA_${numeroCuentaSolicitada}`
                 : `${tipo}::GLOBAL`;
+
+            if (politicaActiva) {
+                if (tipo === CODIGOS.COMPROBANTE_EGRESO) {
+                    if (!planCuentaCobro.requiereComprobanteEgreso) {
+                        seleccionActivaPorSlot[`${tipo}::CUENTA_${planCuentaCobro.primeraCuenta}`] = Object.freeze({
+                            slotKey: `${tipo}::CUENTA_${planCuentaCobro.primeraCuenta}`,
+                            tipoDocumental: tipo,
+                            cardinalidad,
+                            esObligatorio: false,
+                            estadoSlot: 'NOT_APPLICABLE',
+                            activo: null,
+                            candidatos: Object.freeze([]),
+                            motivoBloqueo: null
+                        });
+                        continue;
+                    }
+                    slotKey = `${tipo}::CUENTA_${planCuentaCobro.cuentaComprobanteRequerida}`;
+                } else {
+                    slotKey = `${tipo}::CUENTA_${planCuentaCobro.cuentasInformesRequeridas.join('_')}`;
+                }
+            }
 
             // Candidatos del tipo (excluyendo estrictamente MISMATCH)
             const candidatesOfType = resolvedSegments.filter(s =>
@@ -1338,11 +1395,30 @@ class AnalizarExpedienteDocumentalUseCase {
                 && s.evidenciaFuerte
             );
 
-            // Filtrado estricto por cuenta solicitada cuando aplica
+            // Filtrado estricto por cuenta solicitada o política de cuentas de cobro
             let scopedCandidates = candidatesOfType;
             let unalignedIndeterminate = [];
-            if (requiereCuenta && numeroCuentaSolicitada !== null) {
-                scopedCandidates = candidatesOfType.filter(s => s.pertinencia.numeroCuentaDetectada === numeroCuentaSolicitada);
+            if (politicaActiva) {
+                const conCuentas = candidatesOfType.map(s => {
+                    const cuentasSeg = Array.isArray(s.pertinencia.cuentasDetectadas) && s.pertinencia.cuentasDetectadas.length > 0
+                        ? s.pertinencia.cuentasDetectadas
+                        : (s.pertinencia.numeroCuentaDetectada !== null ? [s.pertinencia.numeroCuentaDetectada] : []);
+                    return { seg: s, cuentas: cuentasSeg };
+                });
+                const seleccionados = CuentaCobroPolicy.seleccionarDocumentosSegunPolitica(
+                    conCuentas.map(item => ({ seg: item.seg, cuentas: item.cuentas })),
+                    planCuentaCobro,
+                    tipo
+                );
+                scopedCandidates = seleccionados.requeridos.map(item => item.seg);
+                unalignedIndeterminate = conCuentas.filter(item => item.cuentas.length === 0).map(item => item.seg);
+            } else if (requiereCuenta && numeroCuentaSolicitada !== null) {
+                scopedCandidates = candidatesOfType.filter(s => {
+                    if (Array.isArray(s.pertinencia.cuentasDetectadas) && s.pertinencia.cuentasDetectadas.length > 0) {
+                        return s.pertinencia.cuentasDetectadas.includes(numeroCuentaSolicitada);
+                    }
+                    return s.pertinencia.numeroCuentaDetectada === numeroCuentaSolicitada;
+                });
                 unalignedIndeterminate = candidatesOfType.filter(s => s.pertinencia.numeroCuentaDetectada === null);
             }
 
@@ -1725,35 +1801,63 @@ class AnalizarExpedienteDocumentalUseCase {
                 const conflictingGroups = Array.from(standaloneBySupport.entries()).filter(([, arr]) => arr.length > 1);
                 if (conflictingGroups.length > 0) {
                     const flatConflicting = conflictingGroups.flatMap(([, arr]) => arr);
-                    const conflictObj = Object.freeze({
-                        slotKey,
-                        tipoDocumental: tipo,
-                        cardinalidad,
-                        politica: POLITICA_CONFLICTO_VERSION.REQUIRES_REVIEW,
-                        flag: 'VERSION_CONFLICT_REQUIRES_REVIEW',
-                        seleccionAutomaticaPermitida: false,
-                        hashes: Object.freeze(flatConflicting.map(s => s.hashFisico).sort()),
-                        segmentIds: Object.freeze(flatConflicting.map(s => s.segmentId).sort()),
-                        soportesEnConflicto: Object.freeze(conflictingGroups.map(([k]) => k).sort())
-                    });
-                    conflictosPendientes.push(conflictObj);
-                    pushAnomalia({
-                        categoria: 'VERSION_CONFLICT',
-                        tipoDocumental: tipo,
-                        descripcion: `VERSION_CONFLICT_REQUIRES_REVIEW en ${slotKey}: múltiples versiones para el mismo soporte (${conflictObj.soportesEnConflicto.join(', ')})`,
-                        bloqueante: esObligatorio,
-                        metadata: conflictObj
-                    });
-                    seleccionActivaPorSlot[slotKey] = Object.freeze({
-                        slotKey,
-                        tipoDocumental: tipo,
-                        cardinalidad,
-                        esObligatorio,
-                        estadoSlot: 'VERSION_CONFLICT_REQUIRES_REVIEW',
-                        activo: null,
-                        candidatos: Object.freeze(verifiedCandidates.map(summarizeCandidate)),
-                        motivoBloqueo: `VERSION_CONFLICT_REQUIRES_REVIEW:${slotKey}`
-                    });
+                    const humanRes = findValidHumanResolution(slotKey, flatConflicting)
+                        || findValidHumanResolution(slotKey, verifiedCandidates);
+                    if (humanRes) {
+                        relacionesDocumentales.push(Object.freeze({
+                            relacion: 'HUMAN_VERSION_SELECTED',
+                            hashes: Object.freeze(verifiedCandidates.map(s => s.hashFisico).sort()),
+                            tipoDocumental: tipo,
+                            detalle: `Conflicto ${slotKey} resuelto por decisión humana ${humanRes.decision.decisionId} (${humanRes.decision.responsable})`
+                        }));
+                        seleccionActivaPorSlot[slotKey] = Object.freeze({
+                            slotKey,
+                            tipoDocumental: tipo,
+                            cardinalidad,
+                            esObligatorio,
+                            estadoSlot: 'HUMAN_RESOLVED_OK',
+                            activo: summarizeCandidate(humanRes.selectedCandidate),
+                            candidatos: Object.freeze(verifiedCandidates.map(summarizeCandidate)),
+                            resolucionHumana: Object.freeze({
+                                decisionId: humanRes.decision.decisionId,
+                                responsable: humanRes.decision.responsable,
+                                fechaDecision: humanRes.decision.fechaDecision,
+                                motivo: humanRes.decision.motivo,
+                                hashSeleccionado: humanRes.selectedCandidate.hashFisico
+                            }),
+                            motivoBloqueo: null
+                        });
+                    } else {
+                        const conflictObj = Object.freeze({
+                            slotKey,
+                            tipoDocumental: tipo,
+                            cardinalidad,
+                            politica: POLITICA_CONFLICTO_VERSION.REQUIRES_REVIEW,
+                            flag: 'VERSION_CONFLICT_REQUIRES_REVIEW',
+                            seleccionAutomaticaPermitida: false,
+                            hashes: Object.freeze(flatConflicting.map(s => s.hashFisico).sort()),
+                            segmentIds: Object.freeze(flatConflicting.map(s => s.segmentId).sort()),
+                            soportesEnConflicto: Object.freeze(conflictingGroups.map(([k]) => k).sort())
+                        });
+                        conflictosPendientes.push(conflictObj);
+                        pushAnomalia({
+                            categoria: 'VERSION_CONFLICT',
+                            tipoDocumental: tipo,
+                            descripcion: `VERSION_CONFLICT_REQUIRES_REVIEW en ${slotKey}: múltiples versiones para el mismo soporte (${conflictObj.soportesEnConflicto.join(', ')})`,
+                            bloqueante: esObligatorio,
+                            metadata: conflictObj
+                        });
+                        seleccionActivaPorSlot[slotKey] = Object.freeze({
+                            slotKey,
+                            tipoDocumental: tipo,
+                            cardinalidad,
+                            esObligatorio,
+                            estadoSlot: 'VERSION_CONFLICT_REQUIRES_REVIEW',
+                            activo: null,
+                            candidatos: Object.freeze(verifiedCandidates.map(summarizeCandidate)),
+                            motivoBloqueo: `VERSION_CONFLICT_REQUIRES_REVIEW:${slotKey}`
+                        });
+                    }
                 } else {
                     const distinctSupports = Array.from(standaloneBySupport.keys()).sort();
                     const allUniqueSupports = [

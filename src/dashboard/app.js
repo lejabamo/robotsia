@@ -21,6 +21,7 @@ let currentExpedienteRespuestasData = null;
 let currentExpedienteTab = 'conflictos';
 let activePdfBlobUrl = null;
 let autoRefreshTimer = null;
+const liveStageProgressBySolicitud = {};
 let pdfViewerState = {
   doc: null,
   pageNum: 1,
@@ -379,6 +380,10 @@ function initWebSocket() {
   });
 
   socket.on('solicitud:updated', (data) => {
+    const activeEstados = new Set(['descargando_secop', 'validando_pdfs', 'subiendo_sia', 'extrayendo_datos', 'generando_certificado']);
+    if (data?.solicitudId && data?.estadoNuevo && !activeEstados.has(data.estadoNuevo)) {
+      delete liveStageProgressBySolicitud[String(data.solicitudId)];
+    }
     if (data && data.descripcion) {
       showToast(`Solicitud #${data.solicitudId}: ${data.descripcion}`, 'info');
     }
@@ -387,6 +392,16 @@ function initWebSocket() {
 
   socket.on('job:completed', () => {
     scheduleRefresh(null);
+  });
+
+  socket.on('job:progress', (evt) => {
+    const p = evt?.progress;
+    if (!p || typeof p !== 'object') return;
+    const solId = Number(p.solicitudId);
+    const faseId = p.fase;
+    if (!solId || !faseId) return;
+    const pct = Math.max(0, Math.min(100, Number(p.pct) || 0));
+    actualizarBarraProgresoEtapaEnDom(solId, faseId, pct, p.detalle || '');
   });
 
   socket.on('job:failed', (data) => {
@@ -939,6 +954,23 @@ async function cargarExpedienteView(solicitudId, { silent = false } = {}) {
   }
 }
 
+function actualizarBarraProgresoEtapaEnDom(solicitudId, faseId, pct, detalle) {
+  const key = String(solicitudId);
+  if (!liveStageProgressBySolicitud[key]) liveStageProgressBySolicitud[key] = {};
+  liveStageProgressBySolicitud[key][faseId] = { pct, detalle };
+
+  if (currentView !== 'expediente' || Number(currentExpedienteSolicitudId) !== Number(solicitudId)) return;
+  const stepEl = document.querySelector(`.timeline-step[data-timeline-fase="${faseId}"]`);
+  if (!stepEl) return;
+  const fillEl = stepEl.querySelector('.timeline-progress-fill');
+  const metaEl = stepEl.querySelector('.timeline-progress-meta');
+  if (fillEl) fillEl.style.width = `${pct}%`;
+  if (metaEl) {
+    metaEl.textContent = detalle ? `${pct}% · ${detalle}` : `${pct}%`;
+    metaEl.title = detalle ? `${pct}% — ${detalle}` : `${pct}%`;
+  }
+}
+
 function renderExpedienteView() {
   const contentArea = document.getElementById('contentArea');
   const data = currentExpedienteData;
@@ -953,15 +985,74 @@ function renderExpedienteView() {
   // Timeline 100% consistente con el estado y fase actual (sin retrocesos ni falsos éxitos)
   const fases = solDetail.fases || [];
   const faseActualObj = fases.find(f => f.id === s.faseActual);
+  const ACTIVE_PROCESSING_ESTADOS = new Set([
+    'descargando_secop', 'validando_pdfs', 'subiendo_sia', 'extrayendo_datos', 'generando_certificado'
+  ]);
+  const liveStages = liveStageProgressBySolicitud[String(s.id)] || {};
   const timelineHtml = fases.map(f => {
     let cls = '';
     if (s.estado === 'finalizado') cls = 'done';
-    else if (s.faseActual === f.id) cls = s.estado === 'integracion_deshabilitada' ? 'blocked' : 'current';
-    else if (faseActualObj && f.orden < faseActualObj.orden) cls = 'done';
+    else if (s.faseActual === f.id) {
+      if (s.estado === 'integracion_deshabilitada') cls = 'blocked';
+      else if (s.estado === 'error') cls = 'error';
+      else if (ACTIVE_PROCESSING_ESTADOS.has(s.estado)) cls = 'current is-processing';
+      else cls = 'paused';
+    } else if (faseActualObj && f.orden < faseActualObj.orden) cls = 'done';
+
+    let pct = 0;
+    let metaText = '0%';
+    let metaTitle = 'Pendiente';
+    if (cls === 'done') {
+      pct = 100;
+      metaText = '100%';
+      metaTitle = 'Completado';
+    } else if (cls === 'blocked') {
+      pct = 100;
+      metaText = 'Bloqueado';
+      metaTitle = 'Integración deshabilitada';
+    } else if (cls === 'error') {
+      pct = 100;
+      metaText = 'Error';
+      metaTitle = 'Error en etapa';
+    } else if (cls === 'paused') {
+      pct = 100;
+      if (s.estado === 'requiere_reescaneo') {
+        metaText = 'Ajuste PDF';
+        metaTitle = 'Proceso completado: requiere ajuste o re-escaneo de PDF';
+      } else if (s.estado === 'requiere_correccion_documentos') {
+        metaText = 'Revisión';
+        metaTitle = 'Análisis completado: requiere revisión o corrección documental';
+      } else if (
+        s.estado === 'pendiente_aprobacion'
+        || s.estado === 'pendiente_autorizacion_sia'
+        || s.estado === 'pendiente_revision_certificado'
+        || s.estado === 'pendiente_firma'
+      ) {
+        metaText = 'Pendiente';
+        metaTitle = 'Esperando aprobación o firma';
+      } else {
+        metaText = 'En espera';
+        metaTitle = 'Etapa detenida en espera de acción humana';
+      }
+    } else if (cls.startsWith('current')) {
+      const live = liveStages[f.id];
+      if (live && typeof live.pct === 'number') {
+        pct = Math.max(0, Math.min(100, live.pct));
+        metaText = live.detalle ? `${pct}% · ${live.detalle}` : `${pct}%`;
+        metaTitle = live.detalle ? `${pct}% — ${live.detalle}` : `${pct}%`;
+      } else {
+        pct = 15;
+        metaText = '15% · En curso';
+        metaTitle = 'Procesando en worker';
+      }
+    }
+
     return `
-      <div class="timeline-step ${cls}">
+      <div class="timeline-step ${cls}" data-timeline-fase="${esc(f.id)}">
         <div class="timeline-dot">${f.icono}</div>
         <div class="timeline-label">${esc(f.nombre)}</div>
+        <div class="timeline-progress"><div class="timeline-progress-fill" style="width:${pct}%"></div></div>
+        <div class="timeline-progress-meta" title="${esc(metaTitle)}">${esc(metaText)}</div>
       </div>
     `;
   }).join('');
@@ -1196,18 +1287,32 @@ function renderTabConflictosYSlots(data) {
 
   // 1. Conflictos de versión (comparación lado a lado y selección justificada)
   if (conflictos.length > 0) {
+    const versionActual = Number(data.expediente?.versionConcurrencia || 0);
+    const decisionPendientePorSlot = new Map();
+    const decisionesOrdenadas = [...(data.decisionesHumanas || [])]
+      .filter(d => d && d.tipoDecision === 'RESOLUCION_CONFLICTO_VERSION' && d.objetivoSlotOConflicto && Number(d.versionAfectada || 0) >= versionActual)
+      .sort((a, b) => String(b.fechaDecision || '').localeCompare(String(a.fechaDecision || '')));
+    for (const d of decisionesOrdenadas) {
+      if (!decisionPendientePorSlot.has(d.objetivoSlotOConflicto)) {
+        decisionPendientePorSlot.set(d.objetivoSlotOConflicto, d);
+      }
+    }
+
     html += `<h4 style="margin-bottom:10px;color:var(--cauca-orange-dark);font-size:1.05rem">⚔️ Conflictos de Versión Abiertos (${conflictos.length})</h4>`;
     for (const conf of conflictos) {
+      const decPend = decisionPendientePorSlot.get(conf.slotKey) || null;
+      const hashPend = decPend?.resolucion?.hashSeleccionado || null;
       const cardsHtml = (conf.candidatos || []).map((cand, idx) => {
         const evHtml = (cand.evidencias || []).slice(0, 4).map(ev =>
           `<span class="evidence-chip">Pág. ${esc(ev.pagina ?? ev.pageNumber ?? '?')} · ${esc(ev.regla || ev.rule || ev.tipo || 'regla')}</span>`
         ).join('') || '<span class="evidence-chip">Sin extracto adicional</span>';
+        const esSeleccionadaPendiente = Boolean(hashPend && cand.hashFisico === hashPend);
 
         return `
           <div class="version-card">
             <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
               <strong style="color:var(--text-0);font-size:0.96rem">Versión ${idx + 1}: ${esc(cand.nombreArchivo)}</strong>
-              <span class="badge badge-active" style="font-size:0.74rem;padding:3px 8px">${esc(cand.identidadContractual || 'VERIFIED')}</span>
+              <span class="badge ${esSeleccionadaPendiente ? 'badge-done' : 'badge-active'}" style="font-size:0.74rem;padding:3px 8px">${esSeleccionadaPendiente ? '✅ Seleccionada' : esc(cand.identidadContractual || 'VERIFIED')}</span>
             </div>
             <div style="font-size:0.84rem;color:var(--text-2)">
               <strong>Hash:</strong> <code>${esc((cand.hashFisico || '').slice(0, 14))}…</code> ·
@@ -1220,10 +1325,19 @@ function renderTabConflictosYSlots(data) {
             </div>
             <div>${evHtml}</div>
             <div style="display:flex;gap:8px;margin-top:auto;padding-top:8px;flex-wrap:wrap">
-              <button class="btn btn-outline" onclick="verPdfSeguro(${s.id}, '${esc(cand.hashFisico)}', '${esc(cand.nombreArchivo)}')">👁️ Ver PDF</button>
+              <button type="button" class="btn btn-outline"
+                data-solicitud-id="${s.id}"
+                data-hash="${esc(cand.hashFisico)}"
+                data-nombre="${esc(cand.nombreArchivo)}"
+                onclick="verPdfSeguroDesdeBtn(this)">👁️ Ver PDF</button>
               ${canOperate() ? `
-                <button class="btn btn-approve" onclick="abrirModalResolverConflicto(${s.id}, '${esc(conf.slotKey)}', '${esc(cand.hashFisico)}', '${esc(cand.nombreArchivo)}')">
-                  ✅ Seleccionar versión válida
+                <button type="button" class="btn btn-approve"
+                  data-solicitud-id="${s.id}"
+                  data-slot-key="${esc(conf.slotKey)}"
+                  data-hash="${esc(cand.hashFisico)}"
+                  data-nombre="${esc(cand.nombreArchivo)}"
+                  ${decPend ? 'disabled' : 'onclick="abrirModalResolverConflictoDesdeBtn(this)"'}>
+                  ${decPend ? '⏳ Aplicando decisión…' : '✅ Seleccionar versión válida'}
                 </button>
               ` : ''}
             </div>
@@ -1238,7 +1352,7 @@ function renderTabConflictosYSlots(data) {
               <strong style="font-size:1.02rem;color:var(--text-0)">Slot en conflicto: <code>${esc(conf.slotKey)}</code></strong>
               <div style="font-size:0.88rem;color:var(--text-2)">Se detectaron ${conf.candidatos.length} variantes físicas distintas. El dominio V2 prohíbe seleccionar automáticamente la última; compare y elija la versión válida con justificación.</div>
             </div>
-            <span class="badge badge-pending">Requiere revisión humana</span>
+            <span class="badge ${decPend ? 'badge-active' : 'badge-pending'}">${decPend ? '⏳ Decisión registrada — Reanalizando…' : 'Requiere revisión humana'}</span>
           </div>
           <div class="compare-grid">${cardsHtml}</div>
         </div>
@@ -1326,6 +1440,42 @@ function renderTabConflictosYSlots(data) {
   return html;
 }
 
+function limpiarNombreArchivoVisible(nombre) {
+  const original = String(nombre || '').trim();
+  if (!original) return '';
+  const limpio = original
+    .replace(/^[0-9A-Za-z-]+_S5_(?:SIN_CLASIFICAR|CLAUSULADO|CDP|CONSTANCIA_ESTUDIOS|EXPERIENCIA_LABORAL|CERTIFICADO_INEXISTENCIA|ESTUDIOS_PREVIOS|IDONEIDAD|OTROSI_MODIFICACION|REGISTRO_PRESUPUESTAL|CERTIFICADO_ARL|DESIGNACION_SUPERVISION|COMPROBANTE_EGRESO|ORIGINAL)_/i, '')
+    .replace(/^[0-9A-Za-z-]+_(?:Doc\d+|PAGO\d+)_/i, '')
+    .trim();
+  return limpio || original;
+}
+
+function formatearTipoDocumentalVisible(tipo, nombreArchivo) {
+  if (tipo && tipo !== 'DESCONOCIDO') return tipo;
+  const norm = String(nombreArchivo || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toUpperCase();
+
+  const soportes = [
+    { re: /\bRUT\b/, label: 'SOPORTE: RUT' },
+    { re: /ANTECEDENTES\s+JUDICIALES/, label: 'SOPORTE: ANTECEDENTES JUDICIALES' },
+    { re: /ANTECEDENTES\s+DISCIPLINARIOS/, label: 'SOPORTE: ANTECEDENTES DISCIPLINARIOS' },
+    { re: /ANTECEDENTES\s+FISCALES/, label: 'SOPORTE: ANTECEDENTES FISCALES' },
+    { re: /\bREDAM\b/, label: 'SOPORTE: CERTIFICADO REDAM' },
+    { re: /MEDIDAS\s+CORRECTIVAS/, label: 'SOPORTE: MEDIDAS CORRECTIVAS' },
+    { re: /SEGURIDAD\s+SOCIAL/, label: 'SOPORTE: SEGURIDAD SOCIAL' },
+    { re: /MATRICULA\s+PROFESIONAL|TARJETA\s+PROFESIONAL|\bRETHUS\b/, label: 'SOPORTE: MATRÍCULA / TARJETA PROF.' },
+    { re: /USUARIO\s+REGISTRADO\s+SECOP|CONSTANCIA.*SECOP/, label: 'SOPORTE: CONSTANCIA SECOP' },
+    { re: /VIABILIDAD|PROYECTO/, label: 'SOPORTE: VIABILIDAD / PROYECTO' },
+    { re: /\bDECRETO\b/, label: 'SOPORTE: DECRETO' },
+    { re: /LEY\s*1918|INFANCIA\s+Y\s+ADOLESCENCIA/, label: 'SOPORTE: CONSULTA LEY 1918' },
+    { re: /HOJA\s+DE\s+VIDA/, label: 'SOPORTE: HOJA DE VIDA' }
+  ];
+  const hit = soportes.find(s => s.re.test(norm));
+  return hit ? hit.label : (tipo || 'DESCONOCIDO');
+}
+
 function renderArchivosLocalesPreAnalisis(data) {
   const s = data.solicitud;
   const locales = data.almacenamiento?.archivosLocales || [];
@@ -1341,10 +1491,16 @@ function renderArchivosLocalesPreAnalisis(data) {
         <tbody>
           ${locales.map(f => `
             <tr>
-              <td><strong>${esc(f.nombreArchivo)}</strong></td>
+              <td><strong title="${esc(f.nombreArchivo)}">${esc(limpiarNombreArchivoVisible(f.nombreArchivo))}</strong></td>
               <td>${formatBytes(f.tamanoBytes)}</td>
               <td><code>${esc(f.hashFisico.slice(0, 16))}…</code></td>
-              <td><button class="btn btn-outline" onclick="verPdfSeguro(${s.id}, '${esc(f.hashFisico)}', '${esc(f.nombreArchivo)}')">👁️ Ver PDF</button></td>
+              <td>
+                <button type="button" class="btn btn-outline"
+                  data-solicitud-id="${s.id}"
+                  data-hash="${esc(f.hashFisico)}"
+                  data-nombre="${esc(f.nombreArchivo)}"
+                  onclick="verPdfSeguroDesdeBtn(this)">👁️ Ver PDF</button>
+              </td>
             </tr>
           `).join('')}
         </tbody>
@@ -1389,17 +1545,23 @@ function renderTabInventarioYEvidencias(data) {
               return `
                 <tr>
                   <td>
-                    <strong>${esc(f.nombreArchivo)}</strong>
+                    <strong title="${esc(f.nombreArchivo)}">${esc(limpiarNombreArchivoVisible(f.nombreArchivo))}</strong>
                     ${f.esDocumentoCompuesto ? '<span class="badge badge-active" style="font-size:0.7rem;padding:2px 6px;margin-left:4px">Compuesto</span>' : ''}
                     ${f.esDuplicadoFisico ? '<span class="badge badge-pending" style="font-size:0.7rem;padding:2px 6px;margin-left:4px">Duplicado SHA</span>' : ''}
                     ${f.ocrMetadata?.aplicado ? `<span class="badge ${f.ocrMetadata.requiereRevisionHumana ? 'badge-pending' : 'badge-active'}" style="font-size:0.7rem;padding:2px 6px;margin-left:4px">OCR Local (${esc(f.ocrMetadata.calidadOcr)} · ${esc(f.ocrMetadata.confianzaPromedio)}%)</span>` : ''}
                     <div style="font-size:0.76rem;color:var(--text-3)"><code>${esc(f.hashFisico.slice(0, 14))}…</code></div>
                   </td>
-                  <td><strong>${esc(f.tipoPrimario)}</strong></td>
+                  <td><strong>${esc(formatearTipoDocumentalVisible(f.tipoPrimario, f.nombreArchivo))}</strong></td>
                   <td>${f.paginas} pág. · ${formatBytes(f.tamanoBytes)}</td>
                   <td>${drvInfo}</td>
                   <td>${extBadge}</td>
-                  <td><button class="btn btn-outline" onclick="verPdfSeguro(${s.id}, '${esc(f.hashFisico)}', '${esc(f.nombreArchivo)}')">👁️ Ver PDF</button></td>
+                  <td>
+                    <button type="button" class="btn btn-outline"
+                      data-solicitud-id="${s.id}"
+                      data-hash="${esc(f.hashFisico)}"
+                      data-nombre="${esc(f.nombreArchivo)}"
+                      onclick="verPdfSeguroDesdeBtn(this)">👁️ Ver PDF</button>
+                  </td>
                 </tr>
               `;
             }).join('')}
@@ -1430,9 +1592,9 @@ function renderTabInventarioYEvidencias(data) {
               ).join('') || '<span style="color:var(--text-3);font-size:0.82rem">—</span>';
               return `
                 <tr>
-                  <td><strong>${esc(seg.tipoDocumental)}</strong>${seg.numeroSoporte ? `<div style="font-size:0.78rem;color:var(--text-3)">Soporte: ${esc(seg.numeroSoporte)}</div>` : ''}</td>
+                  <td><strong>${esc(formatearTipoDocumentalVisible(seg.tipoDocumental, seg.nombreArchivo))}</strong>${seg.numeroSoporte ? `<div style="font-size:0.78rem;color:var(--text-3)">Soporte: ${esc(seg.numeroSoporte)}</div>` : ''}</td>
                   <td>
-                    ${esc(seg.nombreArchivo)}
+                    <span title="${esc(seg.nombreArchivo)}">${esc(limpiarNombreArchivoVisible(seg.nombreArchivo))}</span>
                     <div style="font-size:0.78rem;color:var(--text-3)">Páginas: ${esc((seg.paginasDetectadas || []).join(', ') || `${seg.paginaInicio || '?'}-${seg.paginaFin || '?'}`)}</div>
                   </td>
                   <td>
