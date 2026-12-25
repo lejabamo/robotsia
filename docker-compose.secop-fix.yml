@@ -1,3 +1,5 @@
 services:
+  app:
+    image: robotsia/app:2.1-cuentas-ui-fix
   workers:
-    image: robotsia/workers:2.1-ui-clasif-fix
+    image: robotsia/workers:2.1-cuentas-ui-fix
