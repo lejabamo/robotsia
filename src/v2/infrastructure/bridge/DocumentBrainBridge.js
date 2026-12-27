@@ -165,6 +165,7 @@ async function analizarExpedienteDesdeDirectorio({
     solicitudId,
     codigoContrato,
     numeroCuentaSolicitada,
+    cuentasSolicitadas = null,
     downloadDir,
     allowedRootDir = null,
     derivados = [],
@@ -182,8 +183,9 @@ async function analizarExpedienteDesdeDirectorio({
         throw new Error(`INVENTORY_DIRECTORY_NOT_FOUND:${solicitudId}`);
     }
 
-    const cuentaNum = parseCuentaSolicitada(numeroCuentaSolicitada);
-    const cuentasLista = parseCuentasSolicitadas(numeroCuentaSolicitada);
+    const rawCuentaInput = cuentasSolicitadas ?? numeroCuentaSolicitada;
+    const cuentaNum = parseCuentaSolicitada(rawCuentaInput);
+    const cuentasLista = parseCuentasSolicitadas(rawCuentaInput);
     const entries = fs.readdirSync(safeDir, { withFileTypes: true })
         .filter(e => e.isFile() && e.name.toLowerCase().endsWith('.pdf'))
         .map(e => e.name)

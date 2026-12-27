@@ -30,6 +30,10 @@ const {
   parseCuentaSolicitada,
   evaluarGateCargaSia
 } = require('../../v2/infrastructure/bridge/DocumentBrainBridge');
+const {
+  construirResumenTramite,
+  esNombreContratistaValido
+} = require('../../v2/core/expediente/domain/valueObjects/CuentaCobroPolicy');
 
 function createExpedienteRouter({
   database,
@@ -44,6 +48,90 @@ function createExpedienteRouter({
   const solicitudesRepo = database.solicitudes;
   const auditoriaRepo = database.auditoria;
   const resolveRepo = () => (getRepository ? getRepository() : createSharedRepositoryFromDatabaseModule(database));
+
+  const normContratoKey = (codigo) => String(codigo || '').trim().toUpperCase().replace(/\s+/g, '');
+
+  const extraerContratistaDesdeSnapshot = (snap) => {
+    const campo = snap?.datosContratoConsolidados?.campos?.contratista;
+    if (!campo) return null;
+    const raw = campo.valorNormalizado || campo.valorOriginal || null;
+    if (!esNombreContratistaValido(raw)) return null;
+    return {
+      contratista: String(raw).replace(/\s+/g, ' ').trim(),
+      verificado: campo.estadoValidacion === 'VERIFIED',
+      fuente: campo.fuentePrimaria?.tipoDocumental || 'CONSOLIDADO_V2'
+    };
+  };
+
+  const resolverContratistaOficialContrato = (codigoContrato, snapActual = null, solicitudActual = null) => {
+    const targetKey = normContratoKey(codigoContrato);
+    if (!targetKey) {
+      return { contratista: null, encontrado: false, verificado: false, fuente: null };
+    }
+
+    // 1. Snapshot actual del mismo contrato (si coincide exactamente)
+    if (snapActual && (!snapActual.codigoContrato || normContratoKey(snapActual.codigoContrato) === targetKey)) {
+      const fromSnap = extraerContratistaDesdeSnapshot(snapActual);
+      if (fromSnap) {
+        return { ...fromSnap, encontrado: true };
+      }
+    }
+
+    // 2. Expedientes persistidos en BD estrictamente para ese mismo contrato (priorizando verificado)
+    const db = typeof database.getDb === 'function' ? database.getDb() : null;
+    if (db) {
+      try {
+        const expRows = db.prepare(
+          "SELECT analysis_snapshot_json FROM expedientes_sia WHERE UPPER(REPLACE(TRIM(codigo_contrato), ' ', '')) = ? ORDER BY updated_at DESC LIMIT 5"
+        ).all(targetKey);
+        let fallbackNoVerificado = null;
+        for (const r of expRows) {
+          if (!r?.analysis_snapshot_json) continue;
+          const parsed = JSON.parse(r.analysis_snapshot_json);
+          const fromExp = extraerContratistaDesdeSnapshot(parsed);
+          if (fromExp) {
+            if (fromExp.verificado) {
+              return { ...fromExp, encontrado: true };
+            }
+            if (!fallbackNoVerificado) {
+              fallbackNoVerificado = { ...fromExp, encontrado: true };
+            }
+          }
+        }
+        if (fallbackNoVerificado) return fallbackNoVerificado;
+      } catch (_e) {}
+    }
+
+    // 3. Solicitud actual (si coincide) o solicitudes previas del mismo contrato exacto
+    if (solicitudActual && normContratoKey(solicitudActual.contrato) === targetKey && esNombreContratistaValido(solicitudActual.contratista)) {
+      return {
+        contratista: String(solicitudActual.contratista).replace(/\s+/g, ' ').trim(),
+        encontrado: true,
+        verificado: false,
+        fuente: 'REGISTRO_SOLICITUD'
+      };
+    }
+
+    if (db) {
+      try {
+        const solRows = db.prepare(
+          "SELECT contratista FROM solicitudes WHERE UPPER(REPLACE(TRIM(contrato), ' ', '')) = ? ORDER BY id DESC LIMIT 10"
+        ).all(targetKey);
+        for (const r of solRows) {
+          if (esNombreContratistaValido(r?.contratista)) {
+            return {
+              contratista: String(r.contratista).replace(/\s+/g, ' ').trim(),
+              encontrado: true,
+              verificado: false,
+              fuente: 'REGISTRO_SOLICITUD'
+            };
+          }
+        }
+      } catch (_e) {}
+    }
+
+    return { contratista: null, encontrado: false, verificado: false, fuente: null };
+  };
 
   const emitUpdate = (solicitudId, extra = {}) => {
     const s = solicitudesRepo.obtener(solicitudId);
@@ -119,6 +207,7 @@ function createExpedienteRouter({
         solicitudId: solicitud.id,
         contrato: solicitud.contrato,
         numeroCuentaSolicitada: cuentaNum,
+        cuentasSolicitadas: solicitud.numero_pago,
         downloadDir,
         detenerTrasAnalisis: true,
         disparadoPor: reqUser.email,
@@ -234,13 +323,25 @@ function createExpedienteRouter({
         || (await repo.obtenerAnalisisPorSolicitud(solicitudId));
 
       if (!persisted) {
+        const infoContratista = resolverContratistaOficialContrato(solicitud.contrato, null, solicitud);
+        const resumenTramite = construirResumenTramite({
+          codigoContrato: solicitud.contrato,
+          contratista: infoContratista.contratista,
+          contratistaVerificado: infoContratista.verificado,
+          fuenteContratista: infoContratista.fuente,
+          cuentasSolicitadas: solicitud.numero_pago,
+          analizado: false,
+          enProceso: ['descargando_secop', 'validando_pdfs'].includes(solicitud.estado)
+        });
         return res.json({
           exito: true,
           data: {
             solicitud: {
               id: solicitud.id,
               contrato: solicitud.contrato,
-              contratista: solicitud.contratista,
+              contratista: infoContratista.contratista || solicitud.contratista,
+              contratistaOficial: infoContratista.contratista,
+              contratistaVerificado: infoContratista.verificado,
               correo: solicitud.correo_solicitante,
               numeroCuenta: cuentaNum,
               numeroPago: solicitud.numero_pago,
@@ -252,6 +353,7 @@ function createExpedienteRouter({
               etapaBloqueoIntegracion: solicitud.etapa_bloqueo_integracion || null,
               errores: solicitud.errores || null
             },
+            resumenTramite,
             almacenamiento: {
               carpetaAislada: path.basename(downloadDir),
               totalPdfsLocales: archivosLocales.length,
@@ -455,13 +557,28 @@ function createExpedienteRouter({
           && d.motivo
       ) || null;
 
+      const infoContratista = resolverContratistaOficialContrato(solicitud.contrato, snap, solicitud);
+      const resumenTramite = construirResumenTramite({
+        codigoContrato: solicitud.contrato,
+        contratista: infoContratista.contratista,
+        contratistaVerificado: infoContratista.verificado,
+        fuenteContratista: infoContratista.fuente,
+        cuentasSolicitadas: solicitud.numero_pago,
+        analizado: true,
+        completo: Boolean(evalEstado.completitudFinal?.completo),
+        bloqueado: Boolean(evalEstado.completitudFinal?.bloqueado),
+        enProceso: ['descargando_secop', 'validando_pdfs'].includes(solicitud.estado)
+      });
+
       res.json({
         exito: true,
         data: {
           solicitud: {
             id: solicitud.id,
             contrato: solicitud.contrato,
-            contratista: solicitud.contratista,
+            contratista: infoContratista.contratista || solicitud.contratista,
+            contratistaOficial: infoContratista.contratista,
+            contratistaVerificado: infoContratista.verificado,
             correo: solicitud.correo_solicitante,
             numeroCuenta: cuentaNum,
             numeroPago: solicitud.numero_pago,
@@ -473,6 +590,7 @@ function createExpedienteRouter({
             etapaBloqueoIntegracion: solicitud.etapa_bloqueo_integracion || null,
             errores: solicitud.errores || null
           },
+          resumenTramite,
           almacenamiento: {
             carpetaAislada: path.basename(downloadDir),
             totalPdfsLocales: archivosLocales.length,
@@ -512,6 +630,40 @@ function createExpedienteRouter({
           anomalias: persisted.anomalias || [],
           operacionesCarga: persisted.operacionesCarga || [],
           integracionesExternasBloqueadas: process.env.BLOCK_EXTERNAL_INTEGRATIONS === 'true'
+        }
+      });
+    } catch (error) {
+      res.status(error.statusCode || 500).json({ error: error.message });
+    }
+  });
+
+  // =========================================================================
+  // 2b. Identificación automática de contratista y resumen de cuentas por contrato
+  // =========================================================================
+  router.get('/contratos/:codigo/info', auth, async (req, res) => {
+    try {
+      const codigo = String(req.params.codigo || '').trim();
+      if (!codigo) {
+        return res.status(400).json({ error: 'Código de contrato requerido' });
+      }
+      const info = resolverContratistaOficialContrato(codigo, null, null);
+      const resumenTramite = construirResumenTramite({
+        codigoContrato: codigo,
+        contratista: info.contratista,
+        contratistaVerificado: info.verificado,
+        fuenteContratista: info.fuente,
+        cuentasSolicitadas: req.query.cuentas || ''
+      });
+      res.json({
+        exito: true,
+        data: {
+          contrato: codigo,
+          contratista: info.contratista,
+          contratistaEncontrado: info.encontrado,
+          contratistaVerificado: info.verificado,
+          fuenteContratista: info.fuente,
+          advertenciaContratista: resumenTramite.advertenciaContratista,
+          resumenTramite
         }
       });
     } catch (error) {

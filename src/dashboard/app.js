@@ -641,6 +641,17 @@ function filtrarSolicitudes(estado, btn) {
 // ==========================================
 // RENDERIZADO DE TABLA COMÚN
 // ==========================================
+function formatearCuentaVisible(numeroPago) {
+  const raw = String(numeroPago || '').trim();
+  if (!raw || /^(?:NO_ENCONTRADO|NO ENCONTRADO|-+)$/i.test(raw)) {
+    return 'Cuenta por identificar';
+  }
+  if (/[y,]|\s+al\s+/i.test(raw)) {
+    return `Cuentas ${raw}`;
+  }
+  return `Cuenta #${raw}`;
+}
+
 function renderTablaSolicitudes(solicitudes, targetElementId) {
   const tbody = document.getElementById(targetElementId);
   if (!tbody) return;
@@ -675,7 +686,7 @@ function renderTablaSolicitudes(solicitudes, targetElementId) {
         <td>${s.id}</td>
         <td>
           <strong>${esc(s.contrato)}</strong>
-          <div style="font-size:0.8rem;color:var(--text-3)">Cuenta #${esc(s.numero_pago || '-')}</div>
+          <div style="font-size:0.8rem;color:var(--text-3)">${esc(formatearCuentaVisible(s.numero_pago))}</div>
         </td>
         <td>${esc(s.contratista)}</td>
         <td>${origenBadge}</td>
@@ -764,6 +775,90 @@ async function recuperarSolicitudRapido(solicitudId) {
   }
 }
 
+function renderTarjetaResumenTramite(resumen) {
+  if (!resumen) return '';
+  const cls = !resumen.cuentasLabel
+    ? 'alerta-cuenta'
+    : (resumen.esPrimeraCuenta ? 'primera-cuenta' : 'cuenta-posterior');
+  const contratistaHtml = resumen.contratistaEncontrado
+    ? `${esc(resumen.contratista)} ${resumen.contratistaVerificado ? '<span class="badge badge-done" style="font-size:0.72rem;padding:2px 7px;margin-left:4px">✓ Verificado en contrato</span>' : ''}`
+    : '<span style="color:#b45309;font-weight:700">⚠️ No encontrado para este contrato</span>';
+  const advHtml = (resumen.advertenciaContratista || resumen.advertenciaCuentas)
+    ? `<div class="tramite-summary-warn">⚠️ ${esc(resumen.advertenciaContratista || resumen.advertenciaCuentas)}</div>`
+    : '';
+
+  return `
+    <div class="tramite-summary-card ${cls}">
+      <div class="tramite-summary-title">
+        <span>${esc(resumen.icono || '📋')} ${esc(resumen.titulo || 'RESUMEN DEL TRÁMITE')}</span>
+        <span class="badge ${resumen.esPrimeraCuenta ? 'badge-done' : 'badge-active'}" style="font-size:0.76rem;padding:3px 9px">${esc(resumen.estadoValidacion || '-')}</span>
+      </div>
+      <div class="tramite-summary-grid">
+        <div class="tramite-summary-item"><strong>Contratista:</strong> ${contratistaHtml}</div>
+        <div class="tramite-summary-item"><strong>Número de contrato:</strong> <code>${esc(resumen.codigoContrato || '-')}</code></div>
+        <div class="tramite-summary-item"><strong>${esc(resumen.etiquetaCuentas || 'Cuenta por cobrar')}:</strong> ${esc(resumen.cuentasLabel || 'Por identificar')}</div>
+        <div class="tramite-summary-item"><strong>Tipo de solicitud:</strong> ${esc(resumen.tipoSolicitud || '-')}</div>
+        <div class="tramite-summary-item"><strong>${esc(resumen.comprobanteEgresoEtiqueta || 'Comprobante de egreso')}:</strong> ${esc(resumen.comprobanteEgresoValor || '-')}</div>
+        <div class="tramite-summary-item"><strong>Informes de validación:</strong> ${esc(resumen.informesValidacionLabel || '-')}</div>
+      </div>
+      ${advHtml}
+    </div>
+  `;
+}
+
+let nsPreviewTimer = null;
+function programarPreviewNuevaSolicitud() {
+  if (nsPreviewTimer) clearTimeout(nsPreviewTimer);
+  nsPreviewTimer = setTimeout(actualizarPreviewNuevaSolicitud, 350);
+}
+
+async function actualizarPreviewNuevaSolicitud() {
+  const contratoEl = document.getElementById('nsContrato');
+  const pagoEl = document.getElementById('nsPago');
+  const contratistaEl = document.getElementById('nsContratista');
+  const hintEl = document.getElementById('nsContratistaHint');
+  const previewEl = document.getElementById('nsResumenPreview');
+  if (!contratoEl || !pagoEl || !previewEl) return;
+
+  const contrato = contratoEl.value.trim();
+  const cuentas = pagoEl.value.trim();
+  if (!contrato) {
+    previewEl.innerHTML = '';
+    if (hintEl) hintEl.textContent = '';
+    return;
+  }
+
+  try {
+    const res = await apiGet(`/api/contratos/${encodeURIComponent(contrato)}/info?cuentas=${encodeURIComponent(cuentas)}`);
+    const d = res?.data;
+    if (!d) return;
+
+    if (d.contratistaEncontrado && d.contratista && contratistaEl) {
+      if (!contratistaEl.dataset.manualEdited || !contratistaEl.value.trim()) {
+        contratistaEl.value = d.contratista;
+      }
+      if (hintEl) {
+        hintEl.style.color = 'var(--success)';
+        hintEl.textContent = d.contratistaVerificado
+          ? '✓ Contratista oficial recuperado automáticamente del contrato (verificado).'
+          : '✓ Contratista recuperado automáticamente del sistema para este contrato.';
+      }
+    } else {
+      if (contratistaEl && !contratistaEl.dataset.manualEdited) {
+        contratistaEl.value = '';
+      }
+      if (hintEl) {
+        hintEl.style.color = '#b45309';
+        hintEl.textContent = '⚠️ No se encontró contratista previo para este contrato. Ingréselo manualmente si es un contrato nuevo.';
+      }
+    }
+
+    previewEl.innerHTML = renderTarjetaResumenTramite(d.resumenTramite);
+  } catch (_e) {
+    previewEl.innerHTML = '';
+  }
+}
+
 // ==========================================
 // MODAL: Nueva Solicitud (SECOP o Manual PDF)
 // ==========================================
@@ -787,18 +882,21 @@ function abrirModalNuevaSolicitud() {
       <div style="display:grid;grid-template-columns:1fr 1fr;gap:1rem">
         <div class="form-group">
           <label for="nsContrato">Código de Contrato *</label>
-          <input type="text" id="nsContrato" class="form-control" placeholder="Ej. 2026-OPS-001" required>
+          <input type="text" id="nsContrato" class="form-control" placeholder="Ej. 4940-2026" oninput="programarPreviewNuevaSolicitud()" required>
         </div>
         <div class="form-group">
-          <label for="nsPago">Número de Cuenta / Pago *</label>
-          <input type="number" id="nsPago" class="form-control" min="1" max="24" placeholder="Ej. 5" value="5" required>
+          <label for="nsPago">Cuenta(s) de Cobro por tramitar *</label>
+          <input type="text" id="nsPago" class="form-control" placeholder="Ej. 1, 1 y 2, 3 y 4, 5, 6 y 7" value="1" oninput="programarPreviewNuevaSolicitud()" required>
         </div>
       </div>
 
       <div class="form-group">
-        <label for="nsContratista">Contratista *</label>
-        <input type="text" id="nsContratista" class="form-control" placeholder="Nombre o razón social del contratista" required>
+        <label for="nsContratista">Contratista (se autocompleta si ya existe en el contrato)</label>
+        <input type="text" id="nsContratista" class="form-control" placeholder="Nombre completo o razón social del contratista" oninput="this.dataset.manualEdited='1'">
+        <div id="nsContratistaHint" style="font-size:0.8rem;margin-top:4px;font-weight:600"></div>
       </div>
+
+      <div id="nsResumenPreview"></div>
 
       <div style="display:grid;grid-template-columns:1fr 1fr;gap:1rem">
         <div class="form-group">
@@ -842,6 +940,7 @@ function abrirModalNuevaSolicitud() {
   `;
 
   backdrop.classList.add('open');
+  programarPreviewNuevaSolicitud();
 }
 
 function toggleOrigenManualFields() {
@@ -1157,6 +1256,11 @@ function renderExpedienteView() {
   const completitudColor = !exp ? 'blue' : (exp.completo && !exp.bloqueado ? 'green' : 'yellow');
 
   const compactRes = { autorizadoSia: Boolean(exp?.autorizadoParaSia), aptoSia: Boolean(exp?.aptoTecnicoParaCarga) };
+  const resumenTramite = data.resumenTramite || null;
+  const contratistaVisible = resumenTramite?.contratista || s.contratista || 'No encontrado para este contrato';
+  const cuentasVisible = resumenTramite?.cuentasLabel
+    ? (resumenTramite.esAgrupada ? `Cuentas ${resumenTramite.cuentasLabel}` : `Cuenta #${resumenTramite.cuentasLabel}`)
+    : formatearCuentaVisible(s.numeroPago);
 
   contentArea.innerHTML = `
     <div style="margin-bottom:1rem;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px">
@@ -1171,10 +1275,10 @@ function renderExpedienteView() {
       <div style="display:flex;justify-content:space-between;align-items:flex-start;flex-wrap:wrap;gap:12px">
         <div>
           <h3 style="font-size:1.35rem;font-weight:800;color:var(--text-0);margin-bottom:4px">
-            Solicitud #${s.id} — Contrato ${esc(s.contrato)} · Cuenta #${esc(s.numeroPago || '-')}
+            Solicitud #${s.id} — Contrato ${esc(s.contrato)} · ${esc(cuentasVisible)}
           </h3>
           <div style="color:var(--text-2);font-size:0.95rem">
-            <strong>Contratista:</strong> ${esc(s.contratista)} ·
+            <strong>Contratista:</strong> ${esc(contratistaVisible)} ·
             <strong>Origen:</strong> ${s.origenDocumental === 'MANUAL' ? '📎 Incorporación manual PDF' : '🌐 SECOP II'} ·
             <strong>PDFs locales:</strong> ${totalPdfsLocales} ·
             <strong>Etapa:</strong> ${esc(faseActualObj?.nombre || s.faseActual || '-')} (<strong>${Math.max(0, Math.min(100, Number(s.progreso) || 0))}%</strong>)
@@ -1206,6 +1310,8 @@ function renderExpedienteView() {
         <button class="btn btn-outline" style="margin-left:auto" onclick="cargarExpedienteView(${s.id})">🔄 Actualizar</button>
       </div>
     </div>
+
+    ${renderTarjetaResumenTramite(resumenTramite)}
 
     ${bannerHtml}
 
@@ -1413,13 +1519,21 @@ function renderTabConflictosYSlots(data) {
                   ? (sl.esObligatorio ? 'badge-error' : 'badge-pending')
                   : 'badge-active';
               const docVista = sl.activo || (Array.isArray(sl.candidatos) && sl.candidatos.length > 0 ? sl.candidatos[0] : null);
+              const paginasTexto = docVista
+                ? ((docVista.paginasDetectadas || []).length > 0
+                    ? docVista.paginasDetectadas.join(', ')
+                    : (docVista.paginaInicio && docVista.paginaFin
+                        ? (docVista.paginaInicio === docVista.paginaFin ? String(docVista.paginaInicio) : `${docVista.paginaInicio}-${docVista.paginaFin}`)
+                        : (docVista.paginasArchivo ? String(docVista.paginasArchivo) : '-')))
+                : '-';
+              const nombreSlotVisible = docVista ? limpiarNombreArchivoVisible(docVista.nombreArchivo) : '';
               const activoHtml = docVista
-                ? `<strong>${esc(docVista.nombreArchivo)}</strong>
-                   <div style="font-size:0.8rem;color:var(--text-3)">Hash ${esc(docVista.hashFisico.slice(0, 12))}… · Pág. ${esc((docVista.paginasDetectadas || []).join(', ') || '-')}${!sl.activo ? ' · (Detectado pendiente de verificación)' : ''}</div>
+                ? `<strong>${esc(nombreSlotVisible)}</strong>
+                   <div style="font-size:0.8rem;color:var(--text-3)">Hash ${esc(docVista.hashFisico.slice(0, 12))}… · Pág. ${esc(paginasTexto)}${!sl.activo ? ' · (Detectado pendiente de verificación)' : ''}</div>
                    ${sl.resolucionHumana ? `<div style="font-size:0.8rem;color:var(--success);font-weight:700">⚖️ Resuelto por ${esc(sl.resolucionHumana.responsable)}: "${esc(sl.resolucionHumana.motivo)}"</div>` : ''}`
                 : `<span style="color:var(--text-3);font-style:italic">${esc(sl.motivoBloqueo || 'Sin documento asignado')}</span>`;
               const actionHtml = docVista
-                ? `<button class="btn btn-outline" onclick="verPdfSeguro(${s.id}, '${esc(docVista.hashFisico)}', '${esc(docVista.nombreArchivo)}')">👁️ Ver PDF</button>`
+                ? `<button type="button" class="btn btn-outline" data-solicitud-id="${s.id}" data-hash="${esc(docVista.hashFisico)}" data-nombre="${esc(nombreSlotVisible)}" onclick="verPdfSeguroDesdeBtn(this)">👁️ Ver PDF</button>`
                 : (sl.estadoSlot === 'VERSION_CONFLICT_REQUIRES_REVIEW' ? '<span style="font-size:0.82rem;color:var(--cauca-orange-dark);font-weight:700">Resolver arriba ⬆️</span>' : '—');
               return `
                 <tr>
@@ -1794,6 +1908,7 @@ function abrirModalResolverConflicto(solicitudId, slotKey, hashSeleccionado, nom
     </div>
   `;
   backdrop.classList.add('open');
+  programarPreviewNuevaSolicitud();
 }
 
 async function confirmarResolucionConflicto(solicitudId, slotKey, hashSeleccionado) {
@@ -1846,6 +1961,7 @@ function abrirModalAutorizarSia(solicitudId) {
     </div>
   `;
   backdrop.classList.add('open');
+  programarPreviewNuevaSolicitud();
 }
 
 async function confirmarAutorizacionSia(solicitudId) {
@@ -2116,6 +2232,7 @@ function abrirSupervision(id, puntoControl) {
     </div>
   `;
   backdrop.classList.add('open');
+  programarPreviewNuevaSolicitud();
 }
 
 async function enviarDecision(puntoControl, decision) {
@@ -2171,6 +2288,7 @@ async function abrirSupervisionAbogado(id) {
     </div>
   `;
   backdrop.classList.add('open');
+  programarPreviewNuevaSolicitud();
 }
 
 async function firmarComoAbogado(id, decision) {
@@ -2444,6 +2562,7 @@ function abrirModalAprobarDocGenerado(solicitudId, docId, label) {
     </div>
   `;
   backdrop.classList.add('open');
+  programarPreviewNuevaSolicitud();
 }
 
 async function confirmarAprobarDocGenerado(solicitudId, docId) {
@@ -2613,6 +2732,7 @@ function abrirModalConfirmarCargaSia(solicitudId) {
     </div>
   `;
   backdrop.classList.add('open');
+  programarPreviewNuevaSolicitud();
 }
 
 // ==========================================
@@ -2733,6 +2853,7 @@ function abrirModalCrearUsuario() {
     </form>
   `;
   backdrop.classList.add('open');
+  programarPreviewNuevaSolicitud();
 }
 
 async function crearUsuarioInstitucional() {

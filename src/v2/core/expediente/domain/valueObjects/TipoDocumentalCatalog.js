@@ -195,7 +195,7 @@ const CATALOGO_DEFINICIONES = Object.freeze({
         nombre: 'Otrosí / Adición / Prórroga / Suspensión',
         categoria: CATEGORIA_DOCUMENTAL.MODIFICACION_CONTRACTUAL,
         cardinalidad: CARDINALIDAD_DOCUMENTAL.SOPORTE_COMPLEMENTARIO_MULTIPLE,
-        obligatorioPorDefecto: true,
+        obligatorioPorDefecto: false,
         requierePertinenciaCuenta: false,
         puedeCompletarSlot: true,
         admiteMultiplesVersiones: true,
