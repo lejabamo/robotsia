@@ -11,7 +11,8 @@ const {
     ESCENARIOS,
     parsearCuentasSolicitadas,
     calcularPlanCuentaCobro,
-    seleccionarDocumentosSegunPolitica
+    seleccionarDocumentosSegunPolitica,
+    construirResumenTramite
 } = CuentaCobroPolicy;
 
 function crearRepositorioMemoria() {
@@ -358,5 +359,146 @@ describe('CuentaCobroPolicy - Reglas normativas de cuentas individuales y agrupa
         expect(motivos.some(m => m.includes('COMPROBANTE_EGRESO::CUENTA_1'))).toBe(false);
         expect(motivos.some(m => m.includes('INFORME_SUPERVISOR::CUENTA_1'))).toBe(false);
         expect(motivos.some(m => m.includes('INFORME_CONTRATISTA::CUENTA_1'))).toBe(false);
+    });
+
+    test('construirResumenTramite: Ejemplo 1 y 2 (Primera cuenta individual y agrupada) -> No requerido y Listo para validación', () => {
+        const ej1 = construirResumenTramite({
+            codigoContrato: 'CPS-2026-001',
+            contratista: 'Juan Carlos Pérez Gómez',
+            contratistaVerificado: true,
+            cuentasSolicitadas: '1'
+        });
+        expect(ej1.titulo).toBe('PRIMERA CUENTA DE COBRO');
+        expect(ej1.cuentasLabel).toBe('1');
+        expect(ej1.tipoSolicitud).toBe('Primera cuenta');
+        expect(ej1.comprobanteEgresoEtiqueta).toBe('Comprobante de egreso anterior');
+        expect(ej1.comprobanteEgresoValor).toBe('No requerido');
+        expect(ej1.estadoValidacion).toBe('Listo para validación documental');
+        expect(ej1.contratistaEncontrado).toBe(true);
+
+        const ej2 = construirResumenTramite({
+            codigoContrato: 'CPS-2026-002',
+            contratista: 'María Fernanda López',
+            cuentasSolicitadas: '1 y 2'
+        });
+        expect(ej2.titulo).toBe('PRIMERA SOLICITUD DE COBRO');
+        expect(ej2.cuentasLabel).toBe('1 y 2');
+        expect(ej2.tipoSolicitud).toBe('Primera solicitud agrupada');
+        expect(ej2.comprobanteEgresoValor).toBe('No requerido');
+        expect(ej2.estadoValidacion).toBe('Listo para validación documental');
+    });
+
+    test('construirResumenTramite: Ejemplo 3 y 4 (Cuentas posteriores 3 y 4; 5, 6 y 7) -> CE Cuenta 2 / Cuenta 4', () => {
+        const ej3 = construirResumenTramite({
+            codigoContrato: 'CPS-2026-003',
+            contratista: 'Carlos Andrés Martínez',
+            cuentasSolicitadas: '3 y 4'
+        });
+        expect(ej3.titulo).toBe('CUENTAS DE COBRO POR TRAMITAR');
+        expect(ej3.cuentasLabel).toBe('3 y 4');
+        expect(ej3.tipoSolicitud).toBe('Cuentas posteriores agrupadas');
+        expect(ej3.comprobanteEgresoEtiqueta).toBe('Comprobante de egreso requerido');
+        expect(ej3.comprobanteEgresoValor).toBe('Cuenta 2');
+        expect(ej3.informesValidacionLabel).toBe('Cuenta 2 (anterior)');
+        expect(ej3.estadoValidacion).toBe('Pendiente de validación documental');
+
+        const ej4 = construirResumenTramite({
+            codigoContrato: 'CPS-2026-004',
+            contratista: 'Ana Lucía Rodríguez',
+            cuentasSolicitadas: '5, 6 y 7'
+        });
+        expect(ej4.cuentasLabel).toBe('5, 6 y 7');
+        expect(ej4.comprobanteEgresoValor).toBe('Cuenta 4');
+    });
+
+    test('construirResumenTramite: contratista ausente o placeholder (NO_ENCONTRADO) genera advertencia y null', () => {
+        const res = construirResumenTramite({
+            codigoContrato: 'CPS-2026-999',
+            contratista: 'NO_ENCONTRADO',
+            cuentasSolicitadas: '2'
+        });
+        expect(res.contratista).toBeNull();
+        expect(res.contratistaEncontrado).toBe(false);
+        expect(res.advertenciaContratista).toMatch(/No se encontró/i);
+    });
+
+    test('parsearCuentasSolicitadas y extraerDatosCorreoLocal soportan conectores pegados (1y2, 3y4) y agrupados', () => {
+        expect(parsearCuentasSolicitadas('1y2')).toEqual([1, 2]);
+        expect(parsearCuentasSolicitadas('3y4')).toEqual([3, 4]);
+        expect(parsearCuentasSolicitadas('1,2y3')).toEqual([1, 2, 3]);
+
+        const { extraerDatosCorreoDeterminista } = require('../../../../../../ai/extractor');
+        const e1 = extraerDatosCorreoDeterminista('CONTRATO 4940-2026 - CUENTA 1y2', 'Adjunto documentos', 'user@test.com');
+        expect(e1.contrato).toBe('4940-2026');
+        expect(e1.numeroPago).toBe('1 y 2');
+        expect(e1.ambiguo).toBe(false);
+
+        const e2 = extraerDatosCorreoDeterminista('CONTRATO 4379-2026 - CUENTA 3y4', '', 'user@test.com');
+        expect(e2.contrato).toBe('4379-2026');
+        expect(e2.numeroPago).toBe('3 y 4');
+        expect(e2.ambiguo).toBe(false);
+
+        const e3 = extraerDatosCorreoDeterminista('CONTRATO 4275-2026 - CUENTAS 5, 6 y 7', '', 'user@test.com');
+        expect(e3.contrato).toBe('4275-2026');
+        expect(e3.numeroPago).toBe('5, 6 y 7');
+        expect(e3.ambiguo).toBe(false);
+    });
+
+    test('Escenario A cuenta individual 1 acepta informe agrupado 1 y 2 como fallback (AGRUPADO_INCLUYE_CUENTA_1)', () => {
+        const plan = calcularPlanCuentaCobro('1');
+        const informes = [{ id: 'inf-1-2', nombre: 'GC-F05 INFORME DE SUPERVISION CUENTAS 1 y 2.pdf' }];
+        const sel = seleccionarDocumentosSegunPolitica(informes, plan, CODIGOS.INFORME_SUPERVISOR);
+        expect(sel.modoSeleccion).toBe('AGRUPADO_INCLUYE_CUENTA_1');
+        expect(sel.requeridos.map(i => i.id)).toEqual(['inf-1-2']);
+        expect(sel.faltante).toBeNull();
+    });
+
+    test('UseCase integral: corroboración OCR con ruido (CC 34:320.981 / 4941-2026), COMPLEMENTARY_SUPPORTS_OK y ruido en contratista', async () => {
+        const repo = crearRepositorioMemoria();
+        const useCase = new AnalizarExpedienteDocumentalUseCase({
+            expedienteRepository: repo,
+            classifier: new RuleBasedDocumentClassifier(),
+            periodResolver: new CuentaPeriodoResolver(),
+            metadataExtractor: new ContractMetadataExtractor()
+        });
+
+        const res = await useCase.ejecutar({
+            solicitudId: 510,
+            codigoContrato: '4941-2026',
+            cuentasSolicitadas: [1],
+            aplicarPoliticaCuentasCobro: true,
+            documentosEntrada: [
+                makeDocEntrada(
+                    'h-claus',
+                    'CLAUSULADO COMPLEMENTARIO AL CONTRATO DE PRESTACIÓN DE SERVICIOS No. 4941-2026\n'
+                    + 'CONTRATISTA: ADRIANA ISABEL BRAVO BAOS\n'
+                    + 'DOCUMENTO DE IDENTIDAD: C.C. 34.320.981\n'
+                    + 'OBJETO: PRESTAR SERVICIOS PROFESIONALES DE APOYO TÉCNICO OPERATIVO.'
+                ),
+                makeDocEntrada(
+                    'h-acta',
+                    'ACTA DE INICIO F05-01-GJ CONTRATO DE PRESTACIÓN DE SERVICIOS No. 4941-2026\n'
+                    + 'CONTRATISTA: ADRIANA ISABEL BRAVO BAOS No. DE .\n'
+                    + 'FECHA DE INICIO: 13/11/2026\nPLAZO: 2 MESES'
+                ),
+                makeDocEntrada(
+                    'h-desig',
+                    'Gobernación del Cauca\nAsunto: Designación Supervisión de contratos\n'
+                    + 'ADRIANA ISABEL BRAVO BAOS CC 34:320.981 de Popayán\nSISTEMAS DE 4941-2026'
+                ),
+                makeDocEntrada('h-rp1', 'REGISTRO PRESUPUESTAL DE COMPROMISO\nRegistro No. 1001\nVigencia Fiscal: 2026\nCONTRATO No. 4941-2026'),
+                makeDocEntrada('h-rp2', 'REGISTRO PRESUPUESTAL DE COMPROMISO\nRegistro No. 1002\nVigencia Fiscal: 2026\nCONTRATO No. 4941-2026')
+            ]
+        });
+
+        expect(res.seleccionActivaPorSlot['DESIGNACION_SUPERVISION::GLOBAL'].estadoSlot).toBe('PERTINENT_OK');
+        expect(res.seleccionActivaPorSlot['REGISTRO_PRESUPUESTAL::GLOBAL'].estadoSlot).toBe('COMPLEMENTARY_SUPPORTS_OK');
+        expect(res.datosContratoConsolidados.campos.contratista.estadoValidacion).toBe('VERIFIED');
+        expect(res.datosContratoConsolidados.campos.contratista.valorNormalizado).toBe('ADRIANA ISABEL BRAVO BAOS');
+
+        const motivos = res.evaluacionEstado.completitudFinal.motivosBloqueo;
+        expect(motivos.some(m => m.includes('DESIGNACION_SUPERVISION'))).toBe(false);
+        expect(motivos.some(m => m.includes('REGISTRO_PRESUPUESTAL'))).toBe(false);
+        expect(motivos.some(m => m.includes('CONTRADICTION:CLAUSULADO_CONTRATO'))).toBe(false);
     });
 });

@@ -883,6 +883,50 @@
     .timeline-step.error .timeline-progress-meta { color: #b91c1c; }
     .timeline-step.blocked .timeline-progress-meta { color: #6b21a8; }
 
+    /* ====== TARJETA RESUMEN DEL TRÁMITE ====== */
+    .tramite-summary-card {
+      background: #ffffff;
+      border: 1px solid var(--border);
+      border-left: 5px solid var(--gov-blue);
+      border-radius: 12px;
+      padding: 14px 16px;
+      margin: 12px 0;
+      box-shadow: 0 2px 6px rgba(15, 23, 42, 0.04);
+    }
+    .tramite-summary-card.primera-cuenta { border-left-color: var(--success-solid); background: #f8fffb; }
+    .tramite-summary-card.cuenta-posterior { border-left-color: var(--gov-blue); background: #f8fbff; }
+    .tramite-summary-card.alerta-cuenta { border-left-color: #d97706; background: #fffbeb; }
+    .tramite-summary-title {
+      font-size: 0.96rem;
+      font-weight: 800;
+      letter-spacing: 0.02em;
+      color: var(--text-0);
+      margin-bottom: 10px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+    .tramite-summary-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+      gap: 8px 16px;
+      font-size: 0.88rem;
+      color: var(--text-1);
+    }
+    .tramite-summary-item strong { color: var(--text-2); font-weight: 700; }
+    .tramite-summary-warn {
+      margin-top: 8px;
+      padding: 7px 10px;
+      border-radius: 8px;
+      background: #fef3c7;
+      border: 1px solid #fcd34d;
+      color: #92400e;
+      font-size: 0.84rem;
+      font-weight: 600;
+    }
+
     /* ====== LOGIN INSTITUCIONAL ====== */
     .login-page {
       min-height: 100vh;

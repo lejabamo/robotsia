@@ -37,7 +37,9 @@ function parsearCuentasSolicitadas(input) {
     const texto = String(input)
         .normalize('NFD')
         .replace(/[\u0300-\u036f]/g, '')
-        .toUpperCase();
+        .toUpperCase()
+        .replace(/(\d)\s*(Y|&|AL)\s*(\d)/g, '$1 $2 $3')
+        .replace(/(\d)\s*(Y|&|AL)\s*(\d)/g, '$1 $2 $3');
 
     // 1. Expandir rangos explícitos: "5-7", "5 AL 7", "5 A LA 7", "5 HASTA 7"
     const textoSinRangos = texto.replace(
@@ -324,6 +326,20 @@ function seleccionarDocumentosSegunPolitica(candidatos = [], plan, tipoDocumenta
             };
         }
 
+        const agrupadosIncluyendo1 = normalizados
+            .filter(item => item.cuentas.length > 1 && item.cuentas.includes(1))
+            .map(item => item.cand);
+        if (agrupadosIncluyendo1.length > 0) {
+            const setAg1 = new Set(agrupadosIncluyendo1);
+            return {
+                aplica: true,
+                requeridos: agrupadosIncluyendo1,
+                omitidos: lista.filter(c => !setAg1.has(c)),
+                faltante: null,
+                modoSeleccion: 'AGRUPADO_INCLUYE_CUENTA_1'
+            };
+        }
+
         return {
             aplica: true,
             requeridos: [],
@@ -383,11 +399,127 @@ function seleccionarDocumentosSegunPolitica(candidatos = [], plan, tipoDocumenta
     };
 }
 
+const INVALID_CONTRACTOR_RE = /^(?:NO_ENCONTRADO|NO ENCONTRADO|SIN_CONTRATISTA|SIN CONTRATISTA|PENDIENTE|DESCONOCIDO|N\/A|NA|NULL|UNDEFINED|-+)$/i;
+
+function esNombreContratistaValido(nombre) {
+    if (nombre === null || nombre === undefined) return false;
+    const raw = String(nombre).replace(/\s+/g, ' ').trim();
+    if (raw.length < 3) return false;
+    if (/^\d+$/.test(raw)) return false;
+    const norm = raw.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase();
+    if (INVALID_CONTRACTOR_RE.test(norm)) return false;
+    return true;
+}
+
+function formatearListaCuentas(cuentas = []) {
+    if (!Array.isArray(cuentas) || cuentas.length === 0) return null;
+    if (cuentas.length === 1) return String(cuentas[0]);
+    if (cuentas.length === 2) return `${cuentas[0]} y ${cuentas[1]}`;
+    return `${cuentas.slice(0, -1).join(', ')} y ${cuentas[cuentas.length - 1]}`;
+}
+
+/**
+ * Construye el resumen estructurado del trámite antes y durante la validación documental.
+ */
+function construirResumenTramite({
+    codigoContrato = null,
+    contratista = null,
+    contratistaVerificado = false,
+    fuenteContratista = null,
+    cuentasSolicitadas = null,
+    analizado = false,
+    completo = false,
+    bloqueado = false,
+    enProceso = false
+} = {}) {
+    const plan = calcularPlanCuentaCobro(cuentasSolicitadas);
+    const cuentasLabel = formatearListaCuentas(plan.cuentasSolicitadas);
+    const contratistaLimpio = esNombreContratistaValido(contratista)
+        ? String(contratista).replace(/\s+/g, ' ').trim()
+        : null;
+    const contratistaEncontrado = Boolean(contratistaLimpio);
+    const advertenciaContratista = contratistaEncontrado
+        ? null
+        : 'No se encontró el nombre oficial del contratista para este contrato en el sistema.';
+
+    let icono = '⚠️';
+    let titulo = 'CUENTA DE COBRO POR IDENTIFICAR';
+    let tipoSolicitud = 'Por identificar';
+    let etiquetaCuentas = 'Cuenta por cobrar';
+    let comprobanteEgresoEtiqueta = 'Comprobante de egreso';
+    let comprobanteEgresoValor = 'Por definir';
+    let estadoDefault = 'Pendiente de identificación de cuenta';
+    let informesValidacionLabel = 'Por definir';
+    let advertenciaCuentas = null;
+
+    if (plan.valido && plan.escenario === ESCENARIOS.PRIMERA_CUENTA) {
+        icono = '✅';
+        titulo = plan.esAgrupada ? 'PRIMERA SOLICITUD DE COBRO' : 'PRIMERA CUENTA DE COBRO';
+        tipoSolicitud = plan.esAgrupada ? 'Primera solicitud agrupada' : 'Primera cuenta';
+        etiquetaCuentas = plan.esAgrupada ? 'Cuentas por cobrar' : 'Cuenta por cobrar';
+        comprobanteEgresoEtiqueta = 'Comprobante de egreso anterior';
+        comprobanteEgresoValor = 'No requerido';
+        estadoDefault = 'Listo para validación documental';
+        informesValidacionLabel = plan.esAgrupada
+            ? `Cuentas ${cuentasLabel} (agrupado)`
+            : `Cuenta ${cuentasLabel}`;
+    } else if (plan.valido && plan.escenario === ESCENARIOS.CUENTA_POSTERIOR) {
+        icono = '📋';
+        titulo = 'CUENTAS DE COBRO POR TRAMITAR';
+        tipoSolicitud = plan.esAgrupada ? 'Cuentas posteriores agrupadas' : 'Cuenta posterior';
+        etiquetaCuentas = plan.esAgrupada ? 'Cuentas por cobrar' : 'Cuenta por cobrar';
+        comprobanteEgresoEtiqueta = 'Comprobante de egreso requerido';
+        comprobanteEgresoValor = `Cuenta ${plan.cuentaComprobanteRequerida}`;
+        estadoDefault = 'Pendiente de validación documental';
+        informesValidacionLabel = `Cuenta ${plan.cuentaAnterior} (anterior)`;
+    } else {
+        advertenciaCuentas = 'No se identificó el número de cuenta de cobro en la solicitud.';
+    }
+
+    let estadoValidacion = estadoDefault;
+    if (enProceso) {
+        estadoValidacion = 'En validación documental';
+    } else if (analizado) {
+        estadoValidacion = (completo && !bloqueado)
+            ? 'Validación documental completa'
+            : 'Detenido en validación documental';
+    }
+
+    return Object.freeze({
+        icono,
+        titulo,
+        codigoContrato: codigoContrato ? String(codigoContrato).trim() : null,
+        contratista: contratistaLimpio,
+        contratistaEncontrado,
+        contratistaVerificado: Boolean(contratistaEncontrado && contratistaVerificado),
+        fuenteContratista: contratistaEncontrado ? (fuenteContratista || null) : null,
+        advertenciaContratista,
+        advertenciaCuentas,
+        cuentasSolicitadas: plan.cuentasSolicitadas,
+        cuentasLabel,
+        etiquetaCuentas,
+        tipoSolicitud,
+        esPrimeraCuenta: plan.escenario === ESCENARIOS.PRIMERA_CUENTA,
+        esAgrupada: plan.esAgrupada,
+        escenario: plan.escenario,
+        requiereComprobanteEgreso: plan.requiereComprobanteEgreso,
+        cuentaComprobanteRequerida: plan.cuentaComprobanteRequerida,
+        comprobanteEgresoEtiqueta,
+        comprobanteEgresoValor,
+        cuentasInformesRequeridas: plan.cuentasInformesRequeridas,
+        informesValidacionLabel,
+        estadoValidacion
+    });
+}
+
 module.exports = Object.freeze({
     ESCENARIOS,
     parsearCuentasSolicitadas,
     sonCuentasConsecutivas,
     calcularPlanCuentaCobro,
     extraerCuentasDeTexto,
-    seleccionarDocumentosSegunPolitica
+    seleccionarDocumentosSegunPolitica,
+    esNombreContratistaValido,
+    formatearListaCuentas,
+    construirResumenTramite
 });

@@ -290,20 +290,62 @@ app.get('/api/solicitudes/:id', auth, (req, res) => {
 app.post('/api/solicitudes', auth, requiereRol('admin', 'supervisor'), async (req, res) => {
   try {
     const { contrato, contratista, correo, numeroPago, numeroActa, origenDocumental } = req.body;
-    if (!contrato || !contratista) {
-      return res.status(400).json({ error: 'Contrato y contratista son requeridos' });
+    const contratoClean = String(contrato || '').trim();
+    if (!contratoClean) {
+      return res.status(400).json({ error: 'El número de contrato es requerido' });
+    }
+
+    const { esNombreContratistaValido } = require('./v2/core/expediente/domain/valueObjects/CuentaCobroPolicy');
+    let contratistaFinal = String(contratista || '').replace(/\s+/g, ' ').trim();
+    if (!esNombreContratistaValido(contratistaFinal)) {
+      contratistaFinal = '';
+      const targetKey = contratoClean.toUpperCase().replace(/\s+/g, '');
+      const db = typeof getDb === 'function' ? getDb() : null;
+      if (db) {
+        try {
+          const expRows = db.prepare(
+            "SELECT analysis_snapshot_json FROM expedientes_sia WHERE UPPER(REPLACE(TRIM(codigo_contrato), ' ', '')) = ? ORDER BY updated_at DESC LIMIT 5"
+          ).all(targetKey);
+          for (const r of expRows) {
+            if (!r?.analysis_snapshot_json) continue;
+            const cField = JSON.parse(r.analysis_snapshot_json)?.datosContratoConsolidados?.campos?.contratista;
+            const cand = cField?.valorNormalizado || cField?.valorOriginal || '';
+            if (esNombreContratistaValido(cand)) {
+              contratistaFinal = String(cand).replace(/\s+/g, ' ').trim();
+              break;
+            }
+          }
+          if (!contratistaFinal) {
+            const solRows = db.prepare(
+              "SELECT contratista FROM solicitudes WHERE UPPER(REPLACE(TRIM(contrato), ' ', '')) = ? ORDER BY id DESC LIMIT 10"
+            ).all(targetKey);
+            for (const r of solRows) {
+              if (esNombreContratistaValido(r?.contratista)) {
+                contratistaFinal = String(r.contratista).replace(/\s+/g, ' ').trim();
+                break;
+              }
+            }
+          }
+        } catch (_e) {}
+      }
+    }
+
+    if (!contratistaFinal) {
+      return res.status(400).json({
+        error: 'No se encontró un contratista registrado para este contrato. Ingrese el nombre completo del contratista.'
+      });
     }
 
     const origen = String(origenDocumental || 'SECOP').toUpperCase() === 'MANUAL' ? 'MANUAL' : 'SECOP';
     const id = solicitudes.crear({
-      contrato: String(contrato).trim(),
-      contratista: String(contratista).trim(),
+      contrato: contratoClean,
+      contratista: contratistaFinal,
       correo: correo ? String(correo).trim() : null,
       numeroPago: numeroPago !== undefined && numeroPago !== null ? String(numeroPago).trim() : null,
       numeroActa: numeroActa ? String(numeroActa).trim() : null,
       origenDocumental: origen
     });
-    io.emit('solicitud:nueva', { solicitudId: id, contrato: String(contrato).trim(), contratista: String(contratista).trim(), origenDocumental: origen });
+    io.emit('solicitud:nueva', { solicitudId: id, contrato: contratoClean, contratista: contratistaFinal, origenDocumental: origen });
 
     res.json({
       exito: true,

@@ -229,13 +229,39 @@ function compareFieldValues(fieldName, primaryVal, candidateVal, primaryTipoDoc,
     }
 
     if (fieldName === 'contratista') {
-        const pNorm = normalizeProseComparable(primaryVal);
-        const cNorm = normalizeProseComparable(candidateVal);
+        const stripContractorNoise = (v) => {
+            let s = String(v || '').replace(/[.\s]+$/, '').trim();
+            for (let k = 0; k < 4; k++) {
+                const next = s
+                    .replace(/\s+(?:NO\.?\s*DE|NO\.?|DE|C\.?C\.?|NIT|[A-Z])$/i, '')
+                    .replace(/[.\s]+$/, '')
+                    .trim();
+                if (next === s) break;
+                s = next;
+            }
+            return s;
+        };
+        const rawP = String(primaryVal || '');
+        const rawC = String(candidateVal || '');
+        const pNorm = normalizeProseComparable(rawP);
+        const cNorm = normalizeProseComparable(rawC);
         if (pNorm === cNorm) return { relation: 'EXACT_MATCH', detail: null };
-        if (normalizeTokenMultiset(primaryVal) === normalizeTokenMultiset(candidateVal)) {
+        if (normalizeTokenMultiset(rawP) === normalizeTokenMultiset(rawC)) {
             return {
                 relation: 'REPRESENTATION_DIFFERENCE',
                 detail: `Mismo contratista con distinto orden de nombres/apellidos (${primaryTipoDoc} vs ${candidateTipoDoc})`
+            };
+        }
+        const pClean = normalizeProseComparable(stripContractorNoise(rawP));
+        const cClean = normalizeProseComparable(stripContractorNoise(rawC));
+        if (
+            pClean.split(' ').length >= 2
+            && cClean.split(' ').length >= 2
+            && (pClean === cClean || normalizeTokenMultiset(pClean) === normalizeTokenMultiset(cClean))
+        ) {
+            return {
+                relation: 'REPRESENTATION_DIFFERENCE',
+                detail: `Mismo contratista con ruido menor de encabezado/OCR (${primaryTipoDoc} vs ${candidateTipoDoc})`
             };
         }
         return {
@@ -672,11 +698,18 @@ class AnalizarExpedienteDocumentalUseCase {
         // 6b. Corroboración cruzada explícita (solo evidencia independiente verificada)
         const verifiedProcessCodes = new Set();
         const verifiedBudgetRefs = new Set();
+        const verifiedContractorIds = new Set();
         for (const seg of resolvedSegments) {
             if (seg.identidadContractual === IDENTIDAD_CONTRACTUAL.VERIFIED) {
                 const proc = seg.metadataExtraction?.fields?.codigoProceso;
                 if (proc && proc.estadoValidacion === 'VERIFIED' && proc.normalized) {
                     verifiedProcessCodes.add(proc.normalized);
+                }
+                const docId = seg.metadataExtraction?.fields?.identificacion;
+                if (docId && docId.estadoValidacion === 'VERIFIED' && docId.normalized) {
+                    const rawId = typeof docId.normalized === 'object' ? docId.normalized.numero : docId.normalized;
+                    const digits = String(rawId || '').replace(/\D/g, '');
+                    if (digits.length >= 6) verifiedContractorIds.add(digits);
                 }
                 if ((seg.tipoDocumental === CODIGOS.REGISTRO_PRESUPUESTAL || seg.tipoDocumental === CODIGOS.CDP) && seg.numeroSoporte) {
                     verifiedBudgetRefs.add(seg.numeroSoporte);
@@ -686,6 +719,15 @@ class AnalizarExpedienteDocumentalUseCase {
 
         const expectedBaseNum = extractContractBaseNumber(codigoContratoNorm);
         const expectedYear = extractContractYear(codigoContratoNorm);
+        const standaloneContractRe = (expectedBaseNum && expectedYear)
+            ? new RegExp(`\\b0*${expectedBaseNum}\\s*[-/]\\s*${expectedYear}\\b`)
+            : null;
+        const TIPOS_CORROBORABLES_POR_CEDULA = new Set([
+            CODIGOS.DESIGNACION_SUPERVISION,
+            CODIGOS.CERTIFICADO_INEXISTENCIA,
+            CODIGOS.IDONEIDAD,
+            CODIGOS.CERTIFICADO_ARL
+        ]);
 
         for (const seg of resolvedSegments) {
             if (seg.identidadContractual === IDENTIDAD_CONTRACTUAL.UNVERIFIED && seg.reglaIdentidad === 'INSUFFICIENT_CONTRACT_EVIDENCE') {
@@ -698,6 +740,23 @@ class AnalizarExpedienteDocumentalUseCase {
                 if (corr.corroborated) {
                     seg.identidadContractual = IDENTIDAD_CONTRACTUAL.VERIFIED;
                     seg.reglaIdentidad = corr.reason;
+                    continue;
+                }
+                const joinedSegText = (seg.segmentPages || []).map(p => String(p.text || '')).join(' ');
+                if (standaloneContractRe && standaloneContractRe.test(joinedSegText)) {
+                    seg.identidadContractual = IDENTIDAD_CONTRACTUAL.VERIFIED;
+                    seg.reglaIdentidad = 'CROSS_CORROBORATED_STANDALONE_CONTRACT_CODE';
+                    continue;
+                }
+                if (seg.esSegmentoPrimario && TIPOS_CORROBORABLES_POR_CEDULA.has(seg.tipoDocumental) && verifiedContractorIds.size > 0) {
+                    const segDigits = joinedSegText.replace(/[:.,;\s-]/g, '');
+                    for (const cid of verifiedContractorIds) {
+                        if (segDigits.includes(cid)) {
+                            seg.identidadContractual = IDENTIDAD_CONTRACTUAL.VERIFIED;
+                            seg.reglaIdentidad = 'CROSS_CORROBORATED_CONTRACTOR_ID';
+                            break;
+                        }
+                    }
                 }
             }
         }
@@ -862,16 +921,24 @@ class AnalizarExpedienteDocumentalUseCase {
         );
         const ocrAplicadosList = archivosFisicos.filter(a => !a.esDuplicadoFisico && a.ocrMetadata?.aplicado);
         const obligatoriosSet = new Set(inventario.obligatorios || []);
+        const TIPOS_HISTORICOS_NO_BLOQUEANTES_OCR = new Set([
+            CODIGOS.CERTIFICADO_ESTUDIOS,
+            CODIGOS.EXPERIENCIA_LABORAL,
+            CODIGOS.ESTUDIOS_PREVIOS,
+            CODIGOS.IDONEIDAD,
+            CODIGOS.CERTIFICADO_INEXISTENCIA
+        ]);
         const ocrRequiereRevisionList = [];
         for (const arch of ocrAplicadosList) {
             if (arch.ocrMetadata.requiereRevisionHumana && !hashesOcrValidados.has(arch.hashFisico)) {
-                const esArchObligatorio = obligatoriosSet.has(arch.tipoPrimario);
-                if (esArchObligatorio) ocrRequiereRevisionList.push(arch);
+                const esArchBloqueanteOcr = obligatoriosSet.has(arch.tipoPrimario)
+                    && !TIPOS_HISTORICOS_NO_BLOQUEANTES_OCR.has(arch.tipoPrimario);
+                if (esArchBloqueanteOcr) ocrRequiereRevisionList.push(arch);
                 pushAnomalia({
                     categoria: 'OCR_REVISION_HUMANA',
                     tipoDocumental: arch.tipoPrimario,
                     descripcion: `Documento procesado por OCR local requiere revisión humana (calidad=${arch.ocrMetadata.calidadOcr}, confianza=${arch.ocrMetadata.confianzaPromedio}%, hash=${arch.hashFisico.slice(0, 12)})`,
-                    bloqueante: esArchObligatorio,
+                    bloqueante: esArchBloqueanteOcr,
                     metadata: {
                         hashFisico: arch.hashFisico,
                         calidadOcr: arch.ocrMetadata.calidadOcr,
@@ -883,7 +950,9 @@ class AnalizarExpedienteDocumentalUseCase {
         }
 
         const motivosBloqueo = [];
-        const VALID_SATISFIED_SLOTS = new Set(['PERTINENT_OK', 'COMPLEMENTARY_PAYMENTS_OK', 'HUMAN_RESOLVED_OK', 'NOT_APPLICABLE']);
+        const VALID_SATISFIED_SLOTS = new Set([
+            'PERTINENT_OK', 'COMPLEMENTARY_PAYMENTS_OK', 'COMPLEMENTARY_SUPPORTS_OK', 'HUMAN_RESOLVED_OK', 'NOT_APPLICABLE'
+        ]);
         for (const tipoObl of inventario.obligatorios) {
             const requiereCuenta = TipoDocumentalCatalog.requierePertinenciaCuenta(tipoObl);
             const politicaActiva = Boolean(usarPoliticaCuentas && planCuentaCobro && planCuentaCobro.valido && requiereCuenta);
@@ -1109,12 +1178,19 @@ class AnalizarExpedienteDocumentalUseCase {
 
         for (const [fieldName, authorityOrder] of Object.entries(FIELD_AUTHORITY_ORDER)) {
             // Recolectar candidatos verificados o con revisión ordenados por jerarquía de autoridad
+            const TIPOS_HISTORICOS_NO_AUTORITATIVOS = new Set([CODIGOS.EXPERIENCIA_LABORAL, CODIGOS.CERTIFICADO_ESTUDIOS]);
             const candidates = [];
             for (const seg of eligibleSegments) {
                 const f = seg.metadataExtraction.fields?.[fieldName];
                 if (!f || f.estadoValidacion === 'MISSING') continue;
 
                 const authRank = authorityOrder.indexOf(seg.tipoDocumental);
+                if (authRank === -1 && (
+                    TIPOS_HISTORICOS_NO_AUTORITATIVOS.has(seg.tipoDocumental)
+                    || (fieldName === 'objeto' && seg.tipoDocumental === CODIGOS.ESTUDIOS_PREVIOS)
+                )) {
+                    continue;
+                }
                 candidates.push({
                     seg,
                     field: f,

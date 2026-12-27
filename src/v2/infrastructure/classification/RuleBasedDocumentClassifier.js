@@ -295,7 +295,7 @@ const PAGE_CLASSIFICATION_RULES = Object.freeze([
         tipo: CODIGOS.DESIGNACION_SUPERVISION,
         peso: 75,
         scope: 'HEADER',
-        regex: /\b(?:DESIGNACI[ÓO]N\s+DE\s+SUPERVISI[ÓO]N|ACTA\s+DE\s+DESIGNACI[ÓO]N\s+DE\s+SUPERVISOR|RESOLUCI[ÓO]N\s+DE\s+DESIGNACI[ÓO]N\s+DE\s+SUPERVISOR|MEMORANDO\s+DE\s+DESIGNACI[ÓO]N\s+DE\s+SUPERVISI[ÓO]N)\b/i
+        regex: /\b(?:DESIGNACI[ÓO]N\s+(?:DE\s+)?SUPERVISI[ÓO]N|ACTA\s+DE\s+DESIGNACI[ÓO]N\s+DE\s+SUPERVISOR|RESOLUCI[ÓO]N\s+DE\s+DESIGNACI[ÓO]N\s+DE\s+SUPERVISOR|MEMORANDO\s+DE\s+DESIGNACI[ÓO]N\s+DE\s+SUPERVISI[ÓO]N)\b/i
     },
     {
         id: 'MARKER_DESIGNA_COMO_SUPERVISOR',
@@ -303,7 +303,7 @@ const PAGE_CLASSIFICATION_RULES = Object.freeze([
         peso: 60,
         scope: 'FULL',
         regex: /\b(?:SE\s+DESIGNA\s+COMO\s+SUPERVISOR|DESIGNAR\s+COMO\s+SUPERVISOR|HA\s+SIDO\s+DESIGNADO\s+COMO\s+SUPERVISOR|DESIGNO\s+COMO\s+SUPERVISOR)\b/i,
-        negativeRegex: /\bCLAUSULADO\s+COMPLEMENTARIO\b|\bOTRO\s*S[ÍI]\b/i
+        negativeRegex: /\bCLAUSULADO\s+COMPLEMENTARIO\b|\bOTRO\s*S[ÍI]\b|\b(?:MGA\s+WEB|BPIN|METODOLOG[ÍI]A\s+GENERAL\s+AJUSTADA|FORMULACI[ÓO]N\s+DEL\s+PROYECTO)\b/i
     },
     {
         id: 'MARKER_FUNCIONES_SUPERVISION',
@@ -311,7 +311,7 @@ const PAGE_CLASSIFICATION_RULES = Object.freeze([
         peso: 25,
         scope: 'FULL',
         regex: /\b(?:EJERCER\s+LA\s+SUPERVISI[ÓO]N|OBLIGACIONES\s+DEL\s+SUPERVISOR|LEY\s+1474\s+DE\s+2011)\b/i,
-        negativeRegex: /\bGC\s*-\s*F\s*0\s*[45]\b|\bCLAUSULADO\s+COMPLEMENTARIO\b|\bOTRO\s*S[ÍI]\b/i
+        negativeRegex: /\bGC\s*-\s*F\s*0\s*[45]\b|\bCLAUSULADO\s+COMPLEMENTARIO\b|\bOTRO\s*S[ÍI]\b|\b(?:MGA\s+WEB|BPIN|METODOLOG[ÍI]A\s+GENERAL\s+AJUSTADA|FORMULACI[ÓO]N\s+DEL\s+PROYECTO)\b/i
     },
 
     // 10b. ACTA_INICIO (formato oficial Gobernacion del Cauca F05-01-GJ, tolerante a OCR FO5)

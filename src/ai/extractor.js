@@ -13,6 +13,10 @@ const fs = require('fs');
 require('dotenv').config();
 
 const { workflowLogger } = require('../utils/logger');
+const {
+  parsearCuentasSolicitadas,
+  formatearListaCuentas
+} = require('../v2/core/expediente/domain/valueObjects/CuentaCobroPolicy');
 const log = workflowLogger('WF-05');
 
 const openai = new OpenAI({
@@ -53,9 +57,15 @@ function extraerDatosCorreoDeterminista(asunto = '', cuerpo = '', remitente = ''
   }
 
   let numeroPago = 'NO_ENCONTRADO';
-  const mCuenta = texto.match(/\b(?:CUENTA(?:\s+DE\s+COBRO)?|PAGO)\s*(?:N[ÚU]MERO|NO\.?|N[°º]\.?|#|:)?\s*0*(\d{1,2})\b/i);
+  const mCuenta = texto.match(/\b(?:CUENTAS?(?:\s+DE\s+COBRO)?|PAGOS?|CUOTAS?)\s*(?:N[ÚU]MEROS?|NOS?\.?|N[°º]\.?|#|:)?\s*(0?\d{1,2}(?:\s*(?:,|Y|&|-|AL|A\s+LA)\s*0?\d{1,2})*)/i);
   if (mCuenta) {
-    numeroPago = mCuenta[1];
+    const cuentas = parsearCuentasSolicitadas(mCuenta[1]);
+    const formatted = formatearListaCuentas(cuentas);
+    if (formatted) {
+      numeroPago = formatted;
+    } else {
+      motivosAmbiguedad.push('ACCOUNT_OR_PAYMENT_NUMBER_NOT_FOUND');
+    }
   } else {
     motivosAmbiguedad.push('ACCOUNT_OR_PAYMENT_NUMBER_NOT_FOUND');
   }
@@ -128,7 +138,7 @@ CORREO:
 Extrae los siguientes campos (si no encuentras un campo, coloca "NO_ENCONTRADO"):
 1. Número de contrato (puede aparecer como "contrato", "código de contrato", "referencia")
 2. Nombre del contratista
-3. Número de pago (puede aparecer como "pago número", "acta de pago", "pago #")
+3. Número de pago o cuentas de cobro (puede aparecer como "cuenta 1y2", "cuentas 3 y 4", "pago número", "acta de pago", "pago #"; si son varias cuentas, consérvalas agrupadas, ej. "1 y 2" o "5, 6 y 7")
 4. Número de acta (si aplica)
 5. Correo del solicitante
 

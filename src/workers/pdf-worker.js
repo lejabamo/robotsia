@@ -98,6 +98,7 @@ async function procesarValidacionPdf(job, deps = {}) {
     solicitudId,
     codigoContrato: contrato,
     numeroCuentaSolicitada,
+    cuentasSolicitadas: job.data.cuentasSolicitadas ?? solicitud?.numero_pago ?? numeroCuentaSolicitada,
     downloadDir: safeDownloadDir,
     allowedRootDir: downloadsRoot,
     derivados: resultadoPdf.detalleArchivos || [],

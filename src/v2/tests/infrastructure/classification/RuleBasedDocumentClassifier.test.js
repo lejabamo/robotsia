@@ -260,6 +260,20 @@ describe('AGENT-01.2 — RuleBasedDocumentClassifier (White-Box First)', () => {
             expect(result.esDocumentoCompuesto).toBe(false);
             expect(result.tiposDetectadosSecundarios).toEqual([]);
         });
+
+        test('memorando con "Asunto: Designación Supervisión de contratos" clasifica como DESIGNACION_SUPERVISION', () => {
+            const result = classifier.classify({
+                pages: [
+                    {
+                        pageNumber: 1,
+                        text: 'Gobernación del Cauca\nSecretaría de Educación y Cultura\nAsunto: Designación Supervisión de contratos, suscrito entre el Departamento del Cauca y ESTIVEN FERNANDO MENDEZ RENGIFO C.C. 1.061.814.759.'
+                    }
+                ],
+                hashFisico: 'b'.repeat(64)
+            });
+
+            expect(result.tipoDocumental).toBe(CODIGOS.DESIGNACION_SUPERVISION);
+        });
     });
 
     describe('5. Seguridad agéntica — instrucciones maliciosas jamás sirven como evidencia', () => {
