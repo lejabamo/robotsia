@@ -1,5 +1,5 @@
 services:
   app:
-    image: robotsia/app:2.1-cuentas-ui-fix
+    image: robotsia/app:2.1-integral-v2
   workers:
-    image: robotsia/workers:2.1-cuentas-ui-fix
+    image: robotsia/workers:2.1-integral-v2
