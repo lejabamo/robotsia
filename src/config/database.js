@@ -144,6 +144,22 @@ function initDatabase() {
       FOREIGN KEY (solicitud_id) REFERENCES solicitudes(id)
     );
 
+    -- Verificaciones de existencia y cotejo de Información Básica en SIA Observa (solo lectura)
+    CREATE TABLE IF NOT EXISTS sia_verificaciones_contrato (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      solicitud_id INTEGER,
+      codigo_contrato TEXT NOT NULL,
+      existe INTEGER NOT NULL DEFAULT 0,
+      sia_idc TEXT,
+      estado_cotejo TEXT,
+      resumen_json TEXT,
+      error_mensaje TEXT,
+      verificado_en DATETIME DEFAULT CURRENT_TIMESTAMP,
+      FOREIGN KEY (solicitud_id) REFERENCES solicitudes(id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_sia_verif_solicitud ON sia_verificaciones_contrato (solicitud_id, id DESC);
+    CREATE INDEX IF NOT EXISTS idx_sia_verif_contrato ON sia_verificaciones_contrato (codigo_contrato, id DESC);
+
     -- AGENT-02: Documentos generados versionados (Word/Excel) — los aprobados son inmutables
     CREATE TABLE IF NOT EXISTS documentos_generados (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -509,6 +525,69 @@ const correosProcesados = {
   }
 };
 
+// --- Verificaciones de existencia en SIA Observa (solo lectura) ---
+const siaVerificaciones = {
+  guardar({
+    solicitudId = null,
+    codigoContrato,
+    existe = false,
+    siaIdc = null,
+    estadoCotejo = null,
+    resumen = null,
+    errorMensaje = null
+  }) {
+    const code = String(codigoContrato || '').trim();
+    const resumenStr = resumen ? JSON.stringify(resumen) : null;
+    getDb().prepare(`
+      INSERT INTO sia_verificaciones_contrato (
+        solicitud_id, codigo_contrato, existe, sia_idc, estado_cotejo, resumen_json, error_mensaje
+      ) VALUES (?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      solicitudId ? Number(solicitudId) : null,
+      code,
+      existe ? 1 : 0,
+      siaIdc ? String(siaIdc) : null,
+      estadoCotejo ? String(estadoCotejo) : null,
+      resumenStr,
+      errorMensaje ? String(errorMensaje) : null
+    );
+  },
+
+  obtenerUltimaPorSolicitud(solicitudId, codigoContrato = null) {
+    let row = null;
+    if (solicitudId) {
+      row = getDb().prepare(
+        'SELECT * FROM sia_verificaciones_contrato WHERE solicitud_id = ? ORDER BY id DESC LIMIT 1'
+      ).get(Number(solicitudId));
+    }
+    if (!row && codigoContrato) {
+      row = getDb().prepare(
+        "SELECT * FROM sia_verificaciones_contrato WHERE UPPER(REPLACE(TRIM(codigo_contrato), ' ', '')) = UPPER(REPLACE(TRIM(?), ' ', '')) ORDER BY id DESC LIMIT 1"
+      ).get(String(codigoContrato));
+    }
+    if (!row) {
+      return { consultado: false, existe: null };
+    }
+    let parsed = {};
+    try {
+      parsed = row.resumen_json ? JSON.parse(row.resumen_json) : {};
+    } catch (_) {
+      parsed = {};
+    }
+    return {
+      consultado: true,
+      existe: Boolean(row.existe),
+      codigoContrato: row.codigo_contrato,
+      siaIdc: row.sia_idc || null,
+      estadoCotejo: row.estado_cotejo || null,
+      informacionBasica: parsed.informacionBasica || null,
+      cotejo: parsed.cotejo || null,
+      errorMensaje: row.error_mensaje || null,
+      verificadoEn: row.verificado_en || null
+    };
+  }
+};
+
 function cerrar() { if (db) db.close(); }
 
-module.exports = { initDatabase, getDb, solicitudes, auditoria, usuarios, supervisiones, correosProcesados, cerrar };
+module.exports = { initDatabase, getDb, solicitudes, auditoria, usuarios, supervisiones, correosProcesados, siaVerificaciones, cerrar };

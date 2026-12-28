@@ -58,9 +58,10 @@ describe('Integridad estructural de state-machine.js (V1)', () => {
     expect(getEstadoConfig('estado_inexistente')).toBeNull();
   });
 
-  it('debe mantener las 11 fases ordenadas del flujo nominal', () => {
-    expect(FASES).toHaveLength(11);
+  it('debe mantener las 12 fases ordenadas del flujo nominal incluyendo Existe en SIA', () => {
+    expect(FASES).toHaveLength(12);
     expect(FASES[0].id).toBe('recepcion');
+    expect(FASES[3].id).toBe('consulta_sia');
     expect(FASES[FASES.length - 1].id).toBe('completado');
   });
 });

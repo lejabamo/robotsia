@@ -12,6 +12,7 @@ const fs = require('fs');
 const { validarYComprimirPDFs } = require('../utils/pdf-validator');
 const database = require('../config/database');
 const queueManager = require('../queues/queue-manager');
+const { evaluateSiaAccess } = require('../config/integration-controls');
 const {
   analizarExpedienteDesdeDirectorio,
   createSharedRepositoryFromDatabaseModule,
@@ -163,6 +164,23 @@ async function procesarValidacionPdf(job, deps = {}) {
     };
   }
 
+  async function encolarVerificacionSiaSiAplica() {
+    try {
+      if (process.env.NODE_ENV === 'test' || process.env.SIMULATION_MODE === 'true') return;
+      if (!evaluateSiaAccess({ requireRealUpload: false }).allowed) return;
+      if (typeof queueManager.agregarJob !== 'function') return;
+      const cto = contrato || solicitudPre?.contrato;
+      if (!cto) return;
+      await queueManager.agregarJob(
+        'sia-upload',
+        { solicitudId, contrato: cto, accion: 'verificar_existencia_sia', disparadoPor: 'auto_post_analisis' },
+        { jobId: `sia-check-sol${solicitudId}-${Date.now()}` }
+      );
+    } catch (_) {
+      // No interrumpir el análisis documental si falla el encolado de verificación SIA
+    }
+  }
+
   // 5. Si el Cerebro Documental determina bloqueo/faltantes/conflictos -> detener limpiamente (0 despacho a SIA)
   if (!evalEstado.completitudFinal.completo || evalEstado.completitudFinal.bloqueado || !evalEstado.aptitudCargaSia.aptoTecnicoParaCarga) {
     const motivos = evalEstado.completitudFinal.motivosBloqueo;
@@ -181,6 +199,7 @@ async function procesarValidacionPdf(job, deps = {}) {
       }
     );
     await transicionarFn(solicitudId, 'requiere_correccion_documentos');
+    await encolarVerificacionSiaSiAplica();
     return {
       exito: false,
       bloqueado: true,
@@ -202,6 +221,7 @@ async function procesarValidacionPdf(job, deps = {}) {
     null,
     { expedienteId: brainResult.expedienteId, versionConcurrencia: brainResult.versionConcurrencia }
   );
+  await encolarVerificacionSiaSiAplica();
 
   const nextTransitionOpts = job.data.detenerTrasAnalisis ? { skipNextQueue: true } : undefined;
   const transitionPayload = {

@@ -10,7 +10,11 @@
  * - Impide llamadas externas reales en modo aislado/pruebas.
  */
 const path = require('path');
-const { cargarDocumentosSIA } = require('../playwright/sia-upload');
+const { cargarDocumentosSIA, consultarContratoEnSia } = require('../playwright/sia-upload');
+const {
+  extraerTextosDocumentosClaveExpediente,
+  cotejarInformacionBasicaSiaConDocumentos
+} = require('../v2/application/CotejarSiaObservaDocumentosService');
 const database = require('../config/database');
 const queueManager = require('../queues/queue-manager');
 const { evaluateSiaAccess } = require('../config/integration-controls');
@@ -22,7 +26,114 @@ const {
   OPERATIONAL_STATUS
 } = require('../v2/infrastructure/bridge/DocumentBrainBridge');
 
+async function ejecutarVerificacionExistenciaSia(job, deps = {}) {
+  const { solicitudId, contrato } = job.data;
+  const solicitudesRepo = deps.solicitudes || database.solicitudes;
+  const auditoriaRepo = deps.auditoria || database.auditoria;
+  const siaVerifRepo = deps.siaVerificaciones || database.siaVerificaciones;
+  const consultarFn = deps.consultarContratoEnSia || consultarContratoEnSia;
+  const expedienteRepository = deps.expedienteRepository
+    || createSharedRepositoryFromDatabaseModule(database);
+
+  const solicitud = solicitudesRepo.obtener(solicitudId);
+  const codigoContrato = String(contrato || solicitud?.contrato || '').trim();
+  const reportProgress = async (pct, detalle) => {
+    if (typeof job.updateProgress === 'function') {
+      await job.updateProgress({ solicitudId, fase: 'consulta_sia', pct, detalle }).catch(() => {});
+    }
+    if (typeof queueManager.emitirEvento === 'function') {
+      queueManager.emitirEvento('stage:progress', { solicitudId, fase: 'consulta_sia', pct, detalle });
+    }
+  };
+
+  await reportProgress(20, 'Consultando SIA Observa...');
+
+  try {
+    const siaRes = await consultarFn(codigoContrato, { headless: true, incluirInformacionBasica: true });
+    let cotejo = null;
+    let estadoCotejo = siaRes.existe ? 'EXISTE_SIN_COTEJO' : 'NO_EXISTE_EN_SIA';
+
+    if (siaRes.existe && siaRes.informacionBasica && expedienteRepository) {
+      await reportProgress(65, 'Cotejando Información Básica...');
+      const persisted = (await expedienteRepository.obtenerAnalisisPorSolicitud(solicitudId)) || null;
+      const snap = persisted?.analysisSnapshot || null;
+      if (snap) {
+        const docsTexto = await extraerTextosDocumentosClaveExpediente(snap, { maxOcrPages: 4 });
+        cotejo = cotejarInformacionBasicaSiaConDocumentos({
+          informacionBasica: siaRes.informacionBasica,
+          expedienteSnapshot: snap,
+          documentosTexto: docsTexto
+        });
+        estadoCotejo = cotejo.estadoGlobal;
+      }
+    }
+
+    if (siaVerifRepo && typeof siaVerifRepo.guardar === 'function') {
+      siaVerifRepo.guardar({
+        solicitudId,
+        codigoContrato,
+        existe: Boolean(siaRes.existe),
+        siaIdc: siaRes.contrato?.siaIdc || null,
+        estadoCotejo,
+        resumen: {
+          contrato: siaRes.contrato || null,
+          informacionBasica: siaRes.informacionBasica || null,
+          cotejo
+        }
+      });
+    }
+
+    auditoriaRepo.registrar(
+      solicitudId,
+      'CONSULTA_SIA',
+      siaRes.existe ? 'SIA_CONTRACT_EXISTS' : 'SIA_CONTRACT_NOT_FOUND',
+      siaRes.existe
+        ? `Contrato ${codigoContrato} EXISTE en SIA Observa (idc=${siaRes.contrato?.siaIdc || 'N/A'}, cotejo=${estadoCotejo})`
+        : `Contrato ${codigoContrato} NO existe en SIA Observa`,
+      siaRes.existe ? 'success' : 'warn'
+    );
+
+    await reportProgress(100, siaRes.existe ? 'Existe en SIA' : 'No existe en SIA');
+    return {
+      exito: true,
+      accion: 'verificar_existencia_sia',
+      codigoContrato,
+      existe: Boolean(siaRes.existe),
+      siaIdc: siaRes.contrato?.siaIdc || null,
+      estadoCotejo,
+      cotejo
+    };
+  } catch (err) {
+    if (siaVerifRepo && typeof siaVerifRepo.guardar === 'function') {
+      siaVerifRepo.guardar({
+        solicitudId,
+        codigoContrato,
+        existe: false,
+        estadoCotejo: 'ERROR_CONSULTA',
+        errorMensaje: err.message
+      });
+    }
+    auditoriaRepo.registrar(
+      solicitudId,
+      'CONSULTA_SIA',
+      'SIA_CONTRACT_CHECK_ERROR',
+      `Error consultando ${codigoContrato} en SIA Observa: ${err.message}`,
+      'error'
+    );
+    return {
+      exito: false,
+      accion: 'verificar_existencia_sia',
+      codigoContrato,
+      error: err.message
+    };
+  }
+}
+
 async function procesarCargaSIA(job, deps = {}) {
+  if (job?.data?.accion === 'verificar_existencia_sia') {
+    return ejecutarVerificacionExistenciaSia(job, deps);
+  }
+
   const {
     solicitudId,
     contrato,

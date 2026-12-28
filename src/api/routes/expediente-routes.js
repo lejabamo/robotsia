@@ -354,6 +354,7 @@ function createExpedienteRouter({
               errores: solicitud.errores || null
             },
             resumenTramite,
+            verificacionSia: database.siaVerificaciones.obtenerUltimaPorSolicitud(solicitudId, solicitud.contrato),
             almacenamiento: {
               carpetaAislada: path.basename(downloadDir),
               totalPdfsLocales: archivosLocales.length,
@@ -591,6 +592,7 @@ function createExpedienteRouter({
             errores: solicitud.errores || null
           },
           resumenTramite,
+          verificacionSia: database.siaVerificaciones.obtenerUltimaPorSolicitud(solicitudId, solicitud.contrato),
           almacenamiento: {
             carpetaAislada: path.basename(downloadDir),
             totalPdfsLocales: archivosLocales.length,
@@ -928,6 +930,43 @@ function createExpedienteRouter({
         mensaje: `Decisión humana registrada para ${slotKey}. ${reanalisis ? 'Reanálisis V2 encolado.' : ''}`,
         decision,
         reanalisis
+      });
+    } catch (error) {
+      res.status(error.statusCode || 500).json({ error: error.message });
+    }
+  });
+
+  // =========================================================================
+  // 6b. Verificar existencia del contrato en SIA Observa (solo lectura)
+  // =========================================================================
+  router.post('/solicitudes/:id/sia/verificar-existencia', auth, requiereRol('admin', 'supervisor', 'ingeniero', 'operador'), async (req, res) => {
+    try {
+      const solicitudId = parseInt(req.params.id, 10);
+      const solicitud = solicitudesRepo.obtener(solicitudId);
+      if (!solicitud) return res.status(404).json({ error: 'Solicitud no encontrada' });
+
+      const siaAccess = evaluateSiaAccess({ requireRealUpload: false });
+      if (!siaAccess.allowed || process.env.SIMULATION_MODE === 'true') {
+        return res.status(409).json({
+          error: `Integración SIA Observa deshabilitada (${siaAccess.code || 'SIMULATION_MODE'})`
+        });
+      }
+
+      const job = await queueManager.agregarJob(
+        'sia-upload',
+        {
+          solicitudId,
+          contrato: solicitud.contrato,
+          accion: 'verificar_existencia_sia',
+          disparadoPor: req.user?.email || 'sistema'
+        },
+        { jobId: `sia-check-sol${solicitudId}-${Date.now()}` }
+      );
+
+      res.json({
+        exito: true,
+        jobId: job?.id || null,
+        mensaje: `Verificación de existencia en SIA Observa iniciada para contrato ${solicitud.contrato}.`
       });
     } catch (error) {
       res.status(error.statusCode || 500).json({ error: error.message });
