@@ -15,7 +15,7 @@ const crypto = require('crypto');
 const { parseMultipartPdfUpload, isPdfBuffer } = require('../../utils/multipart-pdf');
 const { normalizeUtcTimestamp } = require('../../utils/time');
 const { normalizeSolicitudRecord } = require('../../utils/expediente-view-helpers');
-const { getIntegrationStatus, isRestrictedEnvironment } = require('../../config/integration-controls');
+const { getIntegrationStatus, isRestrictedEnvironment, evaluateSiaAccess } = require('../../config/integration-controls');
 const { ROLE_LABELS, PERMISSION_ROLES } = require('../middleware/auth');
 const emailService = require('../../services/email-service');
 const {
