@@ -1,5 +1,5 @@
 services:
   app:
-    image: robotsia/app:2.1-integral-v2
+    image: robotsia/app:2.1-sia-calibrado
   workers:
-    image: robotsia/workers:2.1-integral-v2
+    image: robotsia/workers:2.1-sia-calibrado
