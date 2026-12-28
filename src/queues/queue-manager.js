@@ -99,6 +99,14 @@ function initQueues(socketIo) {
 
     queueEvents[name].on('progress', ({ jobId, data }) => {
       emitirEvento('job:progress', { queue: name, jobId, progress: data });
+      if (data && typeof data === 'object' && data.solicitudId && data.fase && typeof data.pct === 'number') {
+        emitirEvento('stage:progress', {
+          solicitudId: data.solicitudId,
+          fase: data.fase,
+          pct: data.pct,
+          detalle: data.detalle || ''
+        });
+      }
     });
 
     log.info(`Cola inicializada: ${name} (${def.description})`);

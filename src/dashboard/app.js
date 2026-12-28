@@ -775,6 +775,44 @@ async function recuperarSolicitudRapido(solicitudId) {
   }
 }
 
+function renderTarjetaVerificacionSia(verifSia) {
+  if (!verifSia || !verifSia.consultado) return '';
+  const ib = verifSia.informacionBasica || null;
+  const cot = verifSia.cotejo || null;
+  const resumenCot = cot?.resumen
+    ? `${cot.resumen.concordantes}/${cot.resumen.totalCampos} campos concordantes`
+    : (verifSia.estadoCotejo || '-');
+
+  if (!verifSia.existe) {
+    return `
+      <div class="exp-alert-box" style="background:var(--danger-dim);border-color:#fecaca;color:var(--danger);margin-bottom:12px">
+        <strong>🏛️ SIA Observa: ${verifSia.errorMensaje ? 'Error al consultar el contrato' : 'El contrato NO existe en SIA Observa'}</strong>
+        <div style="margin-top:4px;font-size:0.9rem">
+          ${verifSia.errorMensaje ? esc(verifSia.errorMensaje) : 'El contrato aún no aparece registrado en SIA Observa. No se puede anexar documentación hasta que exista en la plataforma.'}
+        </div>
+      </div>
+    `;
+  }
+
+  return `
+    <div class="exp-alert-box ${verifSia.estadoCotejo === 'DISCREPANCIAS_DETECTADAS' ? '' : 'ok'}" style="margin-bottom:12px">
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
+        <strong>🏛️ Contrato verificado en SIA Observa (IDC: ${esc(verifSia.siaIdc || '-')}) — Cotejo: ${esc(resumenCot)}</strong>
+        <span style="font-size:0.82rem;color:var(--text-3)">Estado SIA: ${esc(ib?.estadoContrato || '-')} · ${esc(formatBogotaDateTime(verifSia.verificadoEn))}</span>
+      </div>
+      ${ib ? `
+        <div style="margin-top:6px;font-size:0.88rem;display:flex;flex-wrap:wrap;gap:14px">
+          <span><strong>Valor:</strong> ${esc(ib.valor?.valorInicialTexto || '-')}</span>
+          <span><strong>Suscripción:</strong> ${esc(ib.fechaSuscripcion || '-')}</span>
+          <span><strong>Acta Inicio:</strong> ${esc(ib.fechaActaInicio || '-')}</span>
+          <span><strong>Finalización:</strong> ${esc(ib.fechaFinalizacion || '-')}</span>
+          <span><strong>Año:</strong> ${esc(ib.anioSuscripcion || '-')}</span>
+        </div>
+      ` : ''}
+    </div>
+  `;
+}
+
 function renderTarjetaResumenTramite(resumen) {
   if (!resumen) return '';
   const cls = !resumen.cuentasLabel
@@ -1088,8 +1126,43 @@ function renderExpedienteView() {
     'descargando_secop', 'validando_pdfs', 'subiendo_sia', 'extrayendo_datos', 'generando_certificado'
   ]);
   const liveStages = liveStageProgressBySolicitud[String(s.id)] || {};
+  const verifSia = data.verificacionSia || { consultado: false, existe: null };
   const timelineHtml = fases.map(f => {
     let cls = '';
+    if (f.id === 'consulta_sia') {
+      const liveConsulta = liveStages['consulta_sia'];
+      let pct = 0;
+      let metaText = 'Sin verificar';
+      let metaTitle = 'Haga clic en Verificar en SIA para consultar en solo lectura';
+      if (liveConsulta && typeof liveConsulta.pct === 'number' && liveConsulta.pct > 0 && liveConsulta.pct < 100) {
+        cls = 'current is-processing';
+        pct = liveConsulta.pct;
+        metaText = liveConsulta.detalle ? `${pct}% · ${liveConsulta.detalle}` : `${pct}%`;
+        metaTitle = liveConsulta.detalle || 'Consultando SIA Observa...';
+      } else if (verifSia.consultado && verifSia.existe === true) {
+        cls = verifSia.estadoCotejo === 'DISCREPANCIAS_DETECTADAS' ? 'paused' : 'done';
+        pct = 100;
+        metaText = verifSia.estadoCotejo === 'CONCORDANTE'
+          ? '✅ Existe · OK'
+          : (verifSia.estadoCotejo === 'DISCREPANCIAS_DETECTADAS' ? '⚠️ Existe · Revisar' : '✅ Existe en SIA');
+        const ib = verifSia.informacionBasica || {};
+        metaTitle = `Contrato encontrado en SIA Observa (IDC: ${verifSia.siaIdc || '-'}). Valor: ${ib.valor?.valorInicialTexto || '-'} | Suscripción: ${ib.fechaSuscripcion || '-'} | Inicio: ${ib.fechaActaInicio || '-'} | Fin: ${ib.fechaFinalizacion || '-'}`;
+      } else if (verifSia.consultado && verifSia.existe === false) {
+        cls = verifSia.errorMensaje ? 'blocked' : 'error';
+        pct = 100;
+        metaText = verifSia.errorMensaje ? '⚠️ Error SIA' : '❌ No existe';
+        metaTitle = verifSia.errorMensaje || 'Contrato no registrado en SIA Observa';
+      }
+      return `
+        <div class="timeline-step ${cls}" data-timeline-fase="${esc(f.id)}">
+          <div class="timeline-dot">${f.icono}</div>
+          <div class="timeline-label">${esc(f.nombre)}</div>
+          <div class="timeline-progress"><div class="timeline-progress-fill" style="width:${pct}%"></div></div>
+          <div class="timeline-progress-meta" title="${esc(metaTitle)}">${esc(metaText)}</div>
+        </div>
+      `;
+    }
+
     if (s.estado === 'finalizado') cls = 'done';
     else if (s.faseActual === f.id) {
       if (s.estado === 'integracion_deshabilitada') cls = 'blocked';
@@ -1262,6 +1335,12 @@ function renderExpedienteView() {
     ? (resumenTramite.esAgrupada ? `Cuentas ${resumenTramite.cuentasLabel}` : `Cuenta #${resumenTramite.cuentasLabel}`)
     : formatearCuentaVisible(s.numeroPago);
 
+  const siaBadgeHtml = verifSia.consultado
+    ? (verifSia.existe
+        ? `<span class="badge ${verifSia.estadoCotejo === 'DISCREPANCIAS_DETECTADAS' ? 'badge-pending' : 'badge-done'}" style="font-size:0.86rem;padding:6px 12px" title="IDC SIA Observa: ${esc(verifSia.siaIdc || '-')}">🏛️ SIA: Existe${verifSia.siaIdc ? ` (IDC ${esc(verifSia.siaIdc)})` : ''}</span>`
+        : `<span class="badge badge-error" style="font-size:0.86rem;padding:6px 12px">🏛️ SIA: ${verifSia.errorMensaje ? 'Error consulta' : 'No existe en SIA'}</span>`)
+    : `<span class="badge badge-pending" style="font-size:0.86rem;padding:6px 12px">🏛️ SIA: Sin verificar</span>`;
+
   contentArea.innerHTML = `
     <div style="margin-bottom:1rem;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px">
       <button class="btn btn-outline" onclick="navigate('solicitudes')">← Volver a Solicitudes</button>
@@ -1284,7 +1363,8 @@ function renderExpedienteView() {
             <strong>Etapa:</strong> ${esc(faseActualObj?.nombre || s.faseActual || '-')} (<strong>${Math.max(0, Math.min(100, Number(s.progreso) || 0))}%</strong>)
           </div>
         </div>
-        <div>
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+          ${siaBadgeHtml}
           <span class="badge ${getBadgeClass(s.estado, compactRes)}" style="font-size:0.92rem;padding:8px 14px">
             ${formatEstado(s.estado, compactRes)}
           </span>
@@ -1300,6 +1380,9 @@ function renderExpedienteView() {
           <button class="btn btn-primary" id="btnAnalizarDocs" onclick="ejecutarAnalisisExpediente(${s.id})" ${totalPdfsLocales === 0 ? 'disabled title="Adjunte al menos un PDF primero"' : ''}>
             🧠 ${data.analizado ? 'Reanalizar documentos' : 'Analizar documentos'}
           </button>
+          <button class="btn btn-outline" id="btnVerificarSia" onclick="verificarExistenciaEnSia(${s.id})" title="Consultar en solo lectura si el contrato existe en SIA Observa y cotejar Información Básica">
+            🏛️ Verificar en SIA
+          </button>
           <button class="btn btn-approve" id="btnAutorizarSia" onclick="abrirModalAutorizarSia(${s.id})" ${canAuthorizeSia ? '' : `disabled title="${esc(authDisabledReason)}"`}>
             🛡️ Autorizar carga SIA
           </button>
@@ -1312,6 +1395,7 @@ function renderExpedienteView() {
     </div>
 
     ${renderTarjetaResumenTramite(resumenTramite)}
+    ${renderTarjetaVerificacionSia(verifSia)}
 
     ${bannerHtml}
 
@@ -1979,6 +2063,19 @@ async function confirmarAutorizacionSia(solicitudId) {
     await cargarExpedienteView(solicitudId);
   } catch (err) {
     showToast(err.message, 'error');
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function verificarExistenciaEnSia(solicitudId) {
+  const btn = document.getElementById('btnVerificarSia');
+  if (btn) btn.disabled = true;
+  try {
+    actualizarBarraProgresoEtapaEnDom(solicitudId, 'consulta_sia', 20, 'Consultando SIA Observa...');
+    const res = await apiPostJson(`/api/solicitudes/${solicitudId}/sia/verificar-existencia`, {});
+    showToast(res.mensaje || 'Consulta SIA Observa iniciada', 'info');
+  } catch (err) {
+    showToast(err.message || 'No fue posible consultar SIA Observa', 'error');
     if (btn) btn.disabled = false;
   }
 }

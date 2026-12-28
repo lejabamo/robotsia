@@ -220,14 +220,15 @@ const FASES = [
   { id: 'recepcion', nombre: 'Recepción', icono: '📧', orden: 1 },
   { id: 'descarga', nombre: 'Origen Docs', icono: '⬇️', orden: 2 },
   { id: 'validacion', nombre: 'Análisis Documental', icono: '🧠', orden: 3 },
-  { id: 'carga_sia', nombre: 'Carga SIA', icono: '⬆️', orden: 4 },
-  { id: 'verificacion_carga', nombre: 'Verificación', icono: '🔍', orden: 5 },
-  { id: 'extraccion', nombre: 'Extracción IA', icono: '🤖', orden: 6 },
-  { id: 'certificado', nombre: 'Certificado', icono: '📝', orden: 7 },
-  { id: 'revision_certificado', nombre: 'Revisión', icono: '🔍', orden: 8 },
-  { id: 'firma', nombre: 'Firma', icono: '✍️', orden: 9 },
-  { id: 'entrega', nombre: 'Entrega', icono: '📬', orden: 10 },
-  { id: 'completado', nombre: 'Completado', icono: '✅', orden: 11 }
+  { id: 'consulta_sia', nombre: 'Existe en SIA', icono: '🏛️', orden: 4 },
+  { id: 'carga_sia', nombre: 'Carga SIA', icono: '⬆️', orden: 5 },
+  { id: 'verificacion_carga', nombre: 'Verificación', icono: '🔍', orden: 6 },
+  { id: 'extraccion', nombre: 'Extracción IA', icono: '🤖', orden: 7 },
+  { id: 'certificado', nombre: 'Certificado', icono: '📝', orden: 8 },
+  { id: 'revision_certificado', nombre: 'Revisión', icono: '🔍', orden: 9 },
+  { id: 'firma', nombre: 'Firma', icono: '✍️', orden: 10 },
+  { id: 'entrega', nombre: 'Entrega', icono: '📬', orden: 11 },
+  { id: 'completado', nombre: 'Completado', icono: '✅', orden: 12 }
 ];
 
 module.exports = {
