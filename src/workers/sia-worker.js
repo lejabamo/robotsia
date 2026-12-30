@@ -15,6 +15,10 @@ const {
   extraerTextosDocumentosClaveExpediente,
   cotejarInformacionBasicaSiaConDocumentos
 } = require('../v2/application/CotejarSiaObservaDocumentosService');
+const {
+  resolverSecuenciaCobros,
+  validarRequisitosSiaObserva
+} = require('../v2/application/ValidarRequisitosSiaObservaService');
 const database = require('../config/database');
 const queueManager = require('../queues/queue-manager');
 const { evaluateSiaAccess } = require('../config/integration-controls');
@@ -37,6 +41,15 @@ async function ejecutarVerificacionExistenciaSia(job, deps = {}) {
 
   const solicitud = solicitudesRepo.obtener(solicitudId);
   const codigoContrato = String(contrato || solicitud?.contrato || '').trim();
+  const cuentasSolicitadas = job.data.cuentasSolicitadas ?? solicitud?.numero_pago ?? null;
+  const historialContrato = typeof solicitudesRepo.listarPorContrato === 'function'
+    ? solicitudesRepo.listarPorContrato(codigoContrato).filter(s => Number(s.id) !== Number(solicitudId))
+    : [];
+  const secuenciaPrevia = resolverSecuenciaCobros({
+    cuentasSolicitadas,
+    historialCobros: historialContrato
+  });
+
   const reportProgress = async (pct, detalle) => {
     if (typeof job.updateProgress === 'function') {
       await job.updateProgress({ solicitudId, fase: 'consulta_sia', pct, detalle }).catch(() => {});
@@ -49,12 +62,16 @@ async function ejecutarVerificacionExistenciaSia(job, deps = {}) {
   await reportProgress(20, 'Consultando SIA Observa...');
 
   try {
-    const siaRes = await consultarFn(codigoContrato, { headless: true, incluirInformacionBasica: true });
+    const siaRes = await consultarFn(codigoContrato, {
+      headless: true,
+      incluirInformacionBasica: true,
+      descargarContenidoEjecucion: Boolean(secuenciaPrevia.requiereDocumentosPreviosSia)
+    });
     let cotejo = null;
     let estadoCotejo = siaRes.existe ? 'EXISTE_SIN_COTEJO' : 'NO_EXISTE_EN_SIA';
 
     if (siaRes.existe && siaRes.informacionBasica && expedienteRepository) {
-      await reportProgress(65, 'Cotejando Información Básica...');
+      await reportProgress(60, 'Cotejando Información Básica...');
       const persisted = (await expedienteRepository.obtenerAnalisisPorSolicitud(solicitudId)) || null;
       const snap = persisted?.analysisSnapshot || null;
       if (snap) {
@@ -68,6 +85,16 @@ async function ejecutarVerificacionExistenciaSia(job, deps = {}) {
       }
     }
 
+    await reportProgress(85, 'Validando secuencia de cobros en SIA...');
+    const validacionRequisitosSia = validarRequisitosSiaObserva({
+      codigoContrato,
+      contratoExisteEnSia: Boolean(siaRes.existe),
+      siaIdc: siaRes.contrato?.siaIdc || null,
+      cuentasSolicitadas,
+      historialCobros: historialContrato,
+      documentosLegalidadAnexados: siaRes.documentosLegalidadAnexados || []
+    });
+
     if (siaVerifRepo && typeof siaVerifRepo.guardar === 'function') {
       siaVerifRepo.guardar({
         solicitudId,
@@ -78,7 +105,9 @@ async function ejecutarVerificacionExistenciaSia(job, deps = {}) {
         resumen: {
           contrato: siaRes.contrato || null,
           informacionBasica: siaRes.informacionBasica || null,
-          cotejo
+          cotejo,
+          documentosLegalidadAnexados: siaRes.documentosLegalidadAnexados || [],
+          validacionRequisitosSia
         }
       });
     }
@@ -88,12 +117,12 @@ async function ejecutarVerificacionExistenciaSia(job, deps = {}) {
       'CONSULTA_SIA',
       siaRes.existe ? 'SIA_CONTRACT_EXISTS' : 'SIA_CONTRACT_NOT_FOUND',
       siaRes.existe
-        ? `Contrato ${codigoContrato} EXISTE en SIA Observa (idc=${siaRes.contrato?.siaIdc || 'N/A'}, cotejo=${estadoCotejo})`
-        : `Contrato ${codigoContrato} NO existe en SIA Observa`,
-      siaRes.existe ? 'success' : 'warn'
+        ? `Contrato ${codigoContrato} EXISTE en SIA Observa (idc=${siaRes.contrato?.siaIdc || 'N/A'}, cotejo=${estadoCotejo}, requisitosSia=${validacionRequisitosSia.estado})`
+        : `Contrato ${codigoContrato} NO existe en SIA Observa (requisitosSia=${validacionRequisitosSia.estado})`,
+      siaRes.existe && validacionRequisitosSia.estado === 'CUMPLE' ? 'success' : 'warn'
     );
 
-    await reportProgress(100, siaRes.existe ? 'Existe en SIA' : 'No existe en SIA');
+    await reportProgress(100, siaRes.existe ? `Existe · ${validacionRequisitosSia.estado}` : 'No existe en SIA');
     return {
       exito: true,
       accion: 'verificar_existencia_sia',
@@ -101,7 +130,8 @@ async function ejecutarVerificacionExistenciaSia(job, deps = {}) {
       existe: Boolean(siaRes.existe),
       siaIdc: siaRes.contrato?.siaIdc || null,
       estadoCotejo,
-      cotejo
+      cotejo,
+      validacionRequisitosSia
     };
   } catch (err) {
     if (siaVerifRepo && typeof siaVerifRepo.guardar === 'function') {
