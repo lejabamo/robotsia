@@ -14,8 +14,14 @@
 const { chromium } = require('playwright');
 const path = require('path');
 const fs = require('fs');
+const os = require('os');
+const crypto = require('crypto');
+const { execFile } = require('child_process');
+const { promisify } = require('util');
 const pdfParse = require('pdf-parse');
 require('dotenv').config();
+
+const execFileAsync = promisify(execFile);
 
 const { conReintentos, esperar } = require('../utils/helpers');
 const { evaluateSiaAccess } = require('../config/integration-controls');
@@ -576,34 +582,96 @@ async function extraerDocumentosLegalidadAnexadosSia(page, options = {}) {
 
   if (descargarContenidoEjecucion && page.request) {
     const ejecRegex = /En\s+Ejecuci[oó]n|INFORMES?\s+DE\s+SUPERVISI|INFORMES?\s+POR\s+PARTE\s+DEL\s+CONTRATISTA|PAGOS\s+REALIZADOS|FACTURAS?\s+O\s+CUENTAS/i;
+    const siaDownloadsDir = options.siaDownloadsDir ? String(options.siaDownloadsDir) : null;
+    if (siaDownloadsDir) {
+      fs.mkdirSync(siaDownloadsDir, { recursive: true });
+    }
+
     for (const fila of filas) {
       if (!ejecRegex.test(`${fila.etapaFase} ${fila.descripcion}`)) continue;
       for (const arch of fila.archivos) {
-        if (!arch.urlCompleta) continue;
+        if (!arch.urlCompleta) {
+          arch.estadoDescarga = 'ERROR_DESCARGA';
+          arch.metodoLectura = 'SIN_URL_DESCARGA';
+          continue;
+        }
         try {
-          const resp = await page.request.get(arch.urlCompleta, { timeout: 15000 });
+          const resp = await page.request.get(arch.urlCompleta, { timeout: 20000 });
           if (!resp.ok()) {
+            arch.estadoDescarga = 'ERROR_DESCARGA';
             arch.metodoLectura = `HTTP_${resp.status()}`;
             continue;
           }
           const buf = await resp.body();
-          if (!buf || buf.length > 8 * 1024 * 1024) {
+          if (!buf || buf.length === 0) {
+            arch.estadoDescarga = 'ERROR_DESCARGA';
+            arch.metodoLectura = 'ARCHIVO_VACIO';
+            continue;
+          }
+          if (buf.length > 15 * 1024 * 1024) {
+            arch.estadoDescarga = 'ERROR_DESCARGA';
             arch.metodoLectura = 'ARCHIVO_MUY_GRANDE';
             continue;
           }
-          if (buf.slice(0, 4).toString('utf8') === '%PDF') {
+          if (buf.slice(0, 4).toString('utf8') !== '%PDF') {
+            arch.estadoDescarga = 'ERROR_DESCARGA';
+            arch.metodoLectura = 'NO_ES_PDF_VALIDO';
+            continue;
+          }
+
+          arch.estadoDescarga = 'OK';
+          arch.tamanoBytes = buf.length;
+          arch.sha256 = crypto.createHash('sha256').update(buf).digest('hex');
+
+          if (siaDownloadsDir) {
+            const safeName = String(arch.nombreArchivo || `sia_${arch.sha256.slice(0, 10)}.pdf`).replace(/[^a-zA-Z0-9._-]/g, '_');
+            const localPath = path.join(siaDownloadsDir, `${arch.sha256.slice(0, 8)}_${safeName}`);
+            fs.writeFileSync(localPath, buf);
+            arch.rutaLocalSia = localPath;
+          }
+
+          let txt = '';
+          try {
             const parsed = await pdfParse(buf);
-            const txt = String(parsed?.text || '').replace(/\s+/g, ' ').trim();
-            if (txt.length >= 20) {
-              arch.textoExtraido = txt.slice(0, 8000);
-              arch.metodoLectura = 'SIA_PDF_TEXT';
-            } else {
-              arch.metodoLectura = 'SIA_PDF_SIN_TEXTO';
-            }
+            txt = String(parsed?.text || '').replace(/\s+/g, ' ').trim();
+          } catch (_) {
+            txt = '';
+          }
+
+          const alphaCount = (txt.match(/[a-zA-Z0-9]/g) || []).length;
+          if (alphaCount >= 40) {
+            arch.textoExtraido = txt.slice(0, 15000);
+            arch.metodoLectura = 'SIA_PDF_TEXT';
           } else {
-            arch.metodoLectura = 'NO_PDF';
+            // Fallback OCR local para PDFs escaneados en SIA Observa
+            const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sia-exec-ocr-'));
+            try {
+              const pdfTmp = path.join(tmpDir, 'doc.pdf');
+              fs.writeFileSync(pdfTmp, buf);
+              await execFileAsync('pdftoppm', ['-png', '-r', '160', '-f', '1', '-l', '3', pdfTmp, path.join(tmpDir, 'p')], { timeout: 25000 });
+              const pngs = fs.readdirSync(tmpDir).filter(f => f.endsWith('.png')).sort();
+              let ocrTxt = '';
+              for (const png of pngs) {
+                const { stdout } = await execFileAsync('tesseract', [path.join(tmpDir, png), 'stdout', '-l', 'spa'], { timeout: 25000 });
+                if (stdout) ocrTxt += ` ${stdout}`;
+              }
+              ocrTxt = ocrTxt.replace(/\s+/g, ' ').trim();
+              if ((ocrTxt.match(/[a-zA-Z0-9]/g) || []).length >= 30) {
+                arch.textoExtraido = ocrTxt.slice(0, 15000);
+                arch.metodoLectura = 'SIA_OCR_LOCAL';
+              } else {
+                arch.textoExtraido = txt;
+                arch.metodoLectura = 'SIA_SIN_TEXTO';
+              }
+            } catch (_) {
+              arch.textoExtraido = txt;
+              arch.metodoLectura = 'SIA_SIN_TEXTO';
+            } finally {
+              fs.rmSync(tmpDir, { recursive: true, force: true });
+            }
           }
         } catch (err) {
+          arch.estadoDescarga = 'ERROR_DESCARGA';
           arch.metodoLectura = `ERROR_LECTURA:${err.message}`;
         }
       }
@@ -704,7 +772,8 @@ async function consultarContratoEnSia(codigoContrato, options = {}) {
 
       informacionBasica = await extraerInformacionBasicaResumenSia(page, selectors);
       documentosLegalidadAnexados = await extraerDocumentosLegalidadAnexadosSia(page, {
-        descargarContenidoEjecucion: Boolean(options.descargarContenidoEjecucion)
+        descargarContenidoEjecucion: Boolean(options.descargarContenidoEjecucion),
+        siaDownloadsDir: options.siaDownloadsDir || null
       });
       resumenUrl = page.url();
       screenshotResumen = `sia_resumen_${safeCode}.png`;

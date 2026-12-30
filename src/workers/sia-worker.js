@@ -19,12 +19,17 @@ const {
   resolverSecuenciaCobros,
   validarRequisitosSiaObserva
 } = require('../v2/application/ValidarRequisitosSiaObservaService');
+const {
+  auditarCruzadoSiaVsSecop,
+  cargarDocumentosSecopParaAuditoria
+} = require('../v2/application/AuditoriaCruzadaSiaSecopService');
 const database = require('../config/database');
 const queueManager = require('../queues/queue-manager');
 const { evaluateSiaAccess } = require('../config/integration-controls');
 const {
   evaluarGateCargaSia,
   createSharedRepositoryFromDatabaseModule,
+  resolveSolicitudDownloadDir,
   parseCuentaSolicitada,
   assertExternalAccessPolicy,
   OPERATIONAL_STATUS
@@ -42,6 +47,15 @@ async function ejecutarVerificacionExistenciaSia(job, deps = {}) {
   const solicitud = solicitudesRepo.obtener(solicitudId);
   const codigoContrato = String(contrato || solicitud?.contrato || '').trim();
   const cuentasSolicitadas = job.data.cuentasSolicitadas ?? solicitud?.numero_pago ?? null;
+  const downloadsRoot = deps.downloadsRoot || path.resolve(__dirname, '../../downloads');
+  const downloadDir = resolveSolicitudDownloadDir({
+    downloadsRoot,
+    solicitudId,
+    contrato: codigoContrato,
+    numeroCuentaSolicitada: parseCuentaSolicitada(cuentasSolicitadas),
+    fallbackLegacy: true
+  });
+  const siaDownloadsDir = path.join(downloadDir, '_sia_observa');
   const historialContrato = typeof solicitudesRepo.listarPorContrato === 'function'
     ? solicitudesRepo.listarPorContrato(codigoContrato).filter(s => Number(s.id) !== Number(solicitudId))
     : [];
@@ -65,15 +79,17 @@ async function ejecutarVerificacionExistenciaSia(job, deps = {}) {
     const siaRes = await consultarFn(codigoContrato, {
       headless: true,
       incluirInformacionBasica: true,
-      descargarContenidoEjecucion: Boolean(secuenciaPrevia.requiereDocumentosPreviosSia)
+      descargarContenidoEjecucion: true,
+      siaDownloadsDir
     });
     let cotejo = null;
     let estadoCotejo = siaRes.existe ? 'EXISTE_SIN_COTEJO' : 'NO_EXISTE_EN_SIA';
+    let snap = null;
 
     if (siaRes.existe && siaRes.informacionBasica && expedienteRepository) {
-      await reportProgress(60, 'Cotejando Información Básica...');
+      await reportProgress(55, 'Cotejando Información Básica...');
       const persisted = (await expedienteRepository.obtenerAnalisisPorSolicitud(solicitudId)) || null;
-      const snap = persisted?.analysisSnapshot || null;
+      snap = persisted?.analysisSnapshot || null;
       if (snap) {
         const docsTexto = await extraerTextosDocumentosClaveExpediente(snap, { maxOcrPages: 4 });
         cotejo = cotejarInformacionBasicaSiaConDocumentos({
@@ -85,7 +101,7 @@ async function ejecutarVerificacionExistenciaSia(job, deps = {}) {
       }
     }
 
-    await reportProgress(85, 'Validando secuencia de cobros en SIA...');
+    await reportProgress(75, 'Validando secuencia de cobros en SIA...');
     const validacionRequisitosSia = validarRequisitosSiaObserva({
       codigoContrato,
       contratoExisteEnSia: Boolean(siaRes.existe),
@@ -94,6 +110,18 @@ async function ejecutarVerificacionExistenciaSia(job, deps = {}) {
       historialCobros: historialContrato,
       documentosLegalidadAnexados: siaRes.documentosLegalidadAnexados || []
     });
+
+    let auditoriaCruzadaSiaSecop = null;
+    if (siaRes.existe) {
+      await reportProgress(90, 'Auditando SIA Observa vs SECOP II...');
+      const documentosSecop = await cargarDocumentosSecopParaAuditoria(downloadDir, snap);
+      auditoriaCruzadaSiaSecop = auditarCruzadoSiaVsSecop({
+        codigoContrato,
+        siaIdc: siaRes.contrato?.siaIdc || null,
+        documentosLegalidadAnexados: siaRes.documentosLegalidadAnexados || [],
+        documentosSecop
+      });
+    }
 
     if (siaVerifRepo && typeof siaVerifRepo.guardar === 'function') {
       siaVerifRepo.guardar({
@@ -107,7 +135,8 @@ async function ejecutarVerificacionExistenciaSia(job, deps = {}) {
           informacionBasica: siaRes.informacionBasica || null,
           cotejo,
           documentosLegalidadAnexados: siaRes.documentosLegalidadAnexados || [],
-          validacionRequisitosSia
+          validacionRequisitosSia,
+          auditoriaCruzadaSiaSecop
         }
       });
     }
@@ -117,7 +146,7 @@ async function ejecutarVerificacionExistenciaSia(job, deps = {}) {
       'CONSULTA_SIA',
       siaRes.existe ? 'SIA_CONTRACT_EXISTS' : 'SIA_CONTRACT_NOT_FOUND',
       siaRes.existe
-        ? `Contrato ${codigoContrato} EXISTE en SIA Observa (idc=${siaRes.contrato?.siaIdc || 'N/A'}, cotejo=${estadoCotejo}, requisitosSia=${validacionRequisitosSia.estado})`
+        ? `Contrato ${codigoContrato} EXISTE en SIA Observa (idc=${siaRes.contrato?.siaIdc || 'N/A'}, cotejo=${estadoCotejo}, requisitosSia=${validacionRequisitosSia.estado}, auditoriaCruzada=${auditoriaCruzadaSiaSecop?.estadoGlobal || 'N/A'})`
         : `Contrato ${codigoContrato} NO existe en SIA Observa (requisitosSia=${validacionRequisitosSia.estado})`,
       siaRes.existe && validacionRequisitosSia.estado === 'CUMPLE' ? 'success' : 'warn'
     );
@@ -131,7 +160,8 @@ async function ejecutarVerificacionExistenciaSia(job, deps = {}) {
       siaIdc: siaRes.contrato?.siaIdc || null,
       estadoCotejo,
       cotejo,
-      validacionRequisitosSia
+      validacionRequisitosSia,
+      auditoriaCruzadaSiaSecop
     };
   } catch (err) {
     if (siaVerifRepo && typeof siaVerifRepo.guardar === 'function') {

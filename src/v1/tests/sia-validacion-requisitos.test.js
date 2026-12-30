@@ -202,4 +202,192 @@ describe('SIA Observa - Validación secuencial de requisitos y cobros acumulados
     });
     expect(resSinContenido.estado).toBe(ESTADOS_VALIDACION_SIA.REQUIERE_VERIFICACION);
   });
+
+  test('9. Código proceso SECOP (DC-SED-CD-306-2026) no genera falso rechazo de contrato 4276-2026 y reconoce ACTA N.1 / PAGO No. Pago 01 / DOCUMENTO_MIXTO', () => {
+    const { clasificarContenidoDocumentoSia } = require('../../v2/application/ValidarRequisitosSiaObservaService');
+
+    const docs4276 = [
+      {
+        descripcion: 'INFORMES DE SUPERVISIÓN / INTERVENTORÍA(AGR)',
+        etapaFase: 'En Ejecución',
+        cantidadArchivos: 1,
+        archivos: [{
+          nombreArchivo: 'informe_de_supervisor_no._01__cto_no._42762026_v1.pdf',
+          textoExtraido: 'CONTRATO DE PRESTACION DE SERVICIOS No. 4276-2026 PAGO No. Pago 01 INFORME DE SUPERVISIÓN'
+        }]
+      },
+      {
+        descripcion: 'INFORMES POR PARTE DEL CONTRATISTA',
+        etapaFase: 'En Ejecución',
+        cantidadArchivos: 1,
+        archivos: [{
+          nombreArchivo: 'informe_de_contratista_no._01__cto_no._42762026_v1_compressed.pdf',
+          textoExtraido: 'REGISTRO PRESUPUESTAL ... CUENTA DE COBRO Código: F-GF-02 ... INFORME DE CONTRATISTA PARA PAGO DE HONORARIOS Código: GC-F04 PAGO No. Pago 01 Contrato 4276'
+        }]
+      },
+      {
+        descripcion: 'PAGOS REALIZADOS (AGR)',
+        etapaFase: 'En Ejecución',
+        cantidadArchivos: 1,
+        archivos: [{
+          nombreArchivo: 'ce_24607_florez_benavides_daniel_alejandro.pdf',
+          textoExtraido: 'COMPROBANTE DE EGRESO Concepto : Contrato 4276 ACTA N.1 DC-SED-CD-306-2026'
+        }]
+      },
+      {
+        descripcion: 'FACTURAS O CUENTAS DE COBRO(AGR)',
+        etapaFase: 'En Ejecución',
+        cantidadArchivos: 1,
+        archivos: [{
+          nombreArchivo: 'informe_de_contratista_no._01__cto_no._42762026_v1_compressed.pdf',
+          textoExtraido: 'CUENTA DE COBRO Código: F-GF-02 INFORME DE CONTRATISTA PAGO No. Pago 01 Contrato 4276'
+        }]
+      }
+    ];
+
+    const clasifMixto = clasificarContenidoDocumentoSia(docs4276[1].archivos[0].textoExtraido, docs4276[1].archivos[0].nombreArchivo);
+    expect(clasifMixto.tipoContenido).toBe('DOCUMENTO_MIXTO');
+    expect(clasifMixto.componentes).toEqual(expect.arrayContaining(['REGISTRO_PRESUPUESTAL', 'CUENTA_COBRO', 'INFORME_ACTIVIDADES']));
+
+    const res = validarRequisitosSiaObserva({
+      codigoContrato: '4276-2026',
+      contratoExisteEnSia: true,
+      siaIdc: '13254654',
+      cuentasSolicitadas: '2',
+      historialCobros: [{ id: 1, numero_pago: '1', estado: 'finalizado' }],
+      documentosLegalidadAnexados: docs4276
+    });
+
+    expect(res.estado).toBe(ESTADOS_VALIDACION_SIA.CUMPLE);
+    expect(res.viabilidadTramite).toBe('VIABLE');
+    expect(res.cuentasEnTramite).toEqual([2]);
+    expect(res.cuentasAnteriores).toEqual([1]);
+    expect(res.documentosVerificados.every(d => d.estado === 'VERIFICADO')).toBe(true);
+  });
+
+  test('10. Cuentas 3 y 4 con 1er cobro acumulado (Pago 01 / Acta N.1 en SIA e historial con borradores fallidos) -> CUMPLE / VIABLE', () => {
+    const docs4276Pago01 = [
+      {
+        descripcion: 'INFORMES DE SUPERVISIÓN / INTERVENTORÍA(AGR)',
+        etapaFase: 'En Ejecución',
+        cantidadArchivos: 1,
+        archivos: [{
+          nombreArchivo: 'informe_de_supervisor_no._01__cto_no._42762026_v1.pdf',
+          textoExtraido: 'CONTRATO 4276-2026 PAGO No. Pago 01 INFORME RECIBIDO A SATISFACCION'
+        }]
+      },
+      {
+        descripcion: 'INFORMES POR PARTE DEL CONTRATISTA',
+        etapaFase: 'En Ejecución',
+        cantidadArchivos: 1,
+        archivos: [{
+          nombreArchivo: 'informe_de_contratista_no._01__cto_no._42762026_v1_compressed.pdf',
+          textoExtraido: 'CUENTA DE COBRO Código: F-GF-02 INFORME DE CONTRATISTA PAGO No. Pago 01 Contrato 4276'
+        }]
+      },
+      {
+        descripcion: 'PAGOS REALIZADOS (AGR)',
+        etapaFase: 'En Ejecución',
+        cantidadArchivos: 1,
+        archivos: [{
+          nombreArchivo: 'ce_24607_florez_benavides_daniel_alejandro.pdf',
+          textoExtraido: 'COMPROBANTE DE EGRESO Concepto : Contrato 4276 ACTA N.1 DC-SED-CD-306-2026'
+        }]
+      },
+      {
+        descripcion: 'FACTURAS O CUENTAS DE COBRO(AGR)',
+        etapaFase: 'En Ejecución',
+        cantidadArchivos: 1,
+        archivos: [{
+          nombreArchivo: 'informe_de_contratista_no._01__cto_no._42762026_v1_compressed.pdf',
+          textoExtraido: 'CUENTA DE COBRO Código: F-GF-02 INFORME DE CONTRATISTA PAGO No. Pago 01 Contrato 4276'
+        }]
+      }
+    ];
+
+    const res = validarRequisitosSiaObserva({
+      codigoContrato: '4276-2026',
+      contratoExisteEnSia: true,
+      siaIdc: '13254654',
+      cuentasSolicitadas: '3 y 4',
+      historialCobros: [
+        { id: 4, numero_pago: '2', estado: 'requiere_correccion_documentos' },
+        { id: 5, numero_pago: '2', estado: 'requiere_correccion_documentos' }
+      ],
+      documentosLegalidadAnexados: docs4276Pago01
+    });
+
+    expect(res.estado).toBe(ESTADOS_VALIDACION_SIA.CUMPLE);
+    expect(res.viabilidadTramite).toBe('VIABLE');
+    expect(res.cuentasEnTramite).toEqual([3, 4]);
+    expect(res.cuentasAnteriores).toEqual([1, 2]);
+    expect(res.secuencia.cobroAnterior.cuentas).toEqual([1, 2]);
+    expect(res.documentosVerificados.every(d => d.estado === 'VERIFICADO')).toBe(true);
+  });
+
+  test('11. Guardrails: 3 y 4 sin PAGOS REALIZADOS -> NO_CUMPLE; solicitud individual 3 con solo Cuenta 1 -> NO_CUMPLE', () => {
+    const docsIncompletos = [
+      {
+        descripcion: 'INFORMES DE SUPERVISIÓN / INTERVENTORÍA(AGR)',
+        etapaFase: 'En Ejecución',
+        cantidadArchivos: 1,
+        archivos: [{
+          nombreArchivo: 'informe_de_supervisor_no._01__cto_no._42762026_v1.pdf',
+          textoExtraido: 'CONTRATO 4276-2026 PAGO No. Pago 01'
+        }]
+      },
+      {
+        descripcion: 'INFORMES POR PARTE DEL CONTRATISTA',
+        etapaFase: 'En Ejecución',
+        cantidadArchivos: 1,
+        archivos: [{
+          nombreArchivo: 'informe_de_contratista_no._01__cto_no._42762026_v1_compressed.pdf',
+          textoExtraido: 'CONTRATO 4276-2026 PAGO No. Pago 01'
+        }]
+      },
+      {
+        descripcion: 'FACTURAS O CUENTAS DE COBRO(AGR)',
+        etapaFase: 'En Ejecución',
+        cantidadArchivos: 1,
+        archivos: [{
+          nombreArchivo: 'informe_de_contratista_no._01__cto_no._42762026_v1_compressed.pdf',
+          textoExtraido: 'CONTRATO 4276-2026 PAGO No. Pago 01'
+        }]
+      }
+    ];
+
+    const resFaltante = validarRequisitosSiaObserva({
+      codigoContrato: '4276-2026',
+      contratoExisteEnSia: true,
+      siaIdc: '13254654',
+      cuentasSolicitadas: '3 y 4',
+      historialCobros: [],
+      documentosLegalidadAnexados: docsIncompletos
+    });
+    expect(resFaltante.estado).toBe(ESTADOS_VALIDACION_SIA.NO_CUMPLE);
+    expect(resFaltante.viabilidadTramite).toBe('BLOQUEADO');
+    expect(resFaltante.observaciones.map(o => o.documento)).toEqual(['PAGOS REALIZADOS (AGR)']);
+
+    const resIndividual3 = validarRequisitosSiaObserva({
+      codigoContrato: '4276-2026',
+      contratoExisteEnSia: true,
+      siaIdc: '13254654',
+      cuentasSolicitadas: '3',
+      historialCobros: [],
+      documentosLegalidadAnexados: [
+        ...docsIncompletos,
+        {
+          descripcion: 'PAGOS REALIZADOS (AGR)',
+          etapaFase: 'En Ejecución',
+          cantidadArchivos: 1,
+          archivos: [{
+            nombreArchivo: 'ce_24607.pdf',
+            textoExtraido: 'Contrato 4276 ACTA N.1'
+          }]
+        }
+      ]
+    });
+    expect(resIndividual3.estado).toBe(ESTADOS_VALIDACION_SIA.NO_CUMPLE);
+    expect(resIndividual3.secuencia.cobroAnterior.cuentas).toEqual([2]);
+  });
 });

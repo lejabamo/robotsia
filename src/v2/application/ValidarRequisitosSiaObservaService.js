@@ -59,7 +59,15 @@ function normalizarHistorialCobros(historialCobros = []) {
   for (const item of list) {
     if (!item) continue;
     const estado = String(item.estado || '').toLowerCase();
-    if (estado === 'rechazado' || estado === 'anulado' || estado === 'cancelado') continue;
+    if (
+      estado === 'rechazado'
+      || estado === 'anulado'
+      || estado === 'cancelado'
+      || estado === 'requiere_correccion_documentos'
+      || estado === 'error'
+      || estado === 'fallido'
+      || estado === 'bloqueado'
+    ) continue;
 
     const cuentas = parsearCuentasSolicitadas(
       item.cuentas ?? item.numeroPago ?? item.numero_pago ?? item
@@ -129,21 +137,40 @@ function resolverSecuenciaCobros({
   // Regla 3 y Regla 4: buscar el cobro inmediatamente anterior (incluyendo acumulados)
   const anteriorExacto = cobrosPrevios.find(c => c.ultimaCuenta === primeraCuenta - 1) || null;
   let cobroAnterior = anteriorExacto
-    ? { ...anteriorExacto, inferidoPorSecuencia: false, historialIncompleto: false }
+    ? {
+        ...anteriorExacto,
+        ordenCobro: (anteriorExacto.esAcumulado && anteriorExacto.primeraCuenta === 1) ? 1 : undefined,
+        inferidoPorSecuencia: false,
+        historialIncompleto: false
+      }
     : null;
 
   if (!cobroAnterior) {
-    const prevCuenta = primeraCuenta - 1;
-    cobroAnterior = {
-      id: null,
-      cuentas: [prevCuenta],
-      primeraCuenta: prevCuenta,
-      ultimaCuenta: prevCuenta,
-      esAcumulado: false,
-      etiqueta: `Cuenta ${prevCuenta}`,
-      inferidoPorSecuencia: true,
-      historialIncompleto: primeraCuenta >= 3 && cobrosPrevios.length === 0
-    };
+    if (esAgrupada && primeraCuenta === 3 && cobrosPrevios.length === 0) {
+      cobroAnterior = {
+        id: null,
+        cuentas: [1, 2],
+        primeraCuenta: 1,
+        ultimaCuenta: 2,
+        esAcumulado: true,
+        ordenCobro: 1,
+        etiqueta: 'Cuentas 1 y 2 (1er cobro)',
+        inferidoPorSecuencia: true,
+        historialIncompleto: false
+      };
+    } else {
+      const prevCuenta = primeraCuenta - 1;
+      cobroAnterior = {
+        id: null,
+        cuentas: [prevCuenta],
+        primeraCuenta: prevCuenta,
+        ultimaCuenta: prevCuenta,
+        esAcumulado: false,
+        etiqueta: `Cuenta ${prevCuenta}`,
+        inferidoPorSecuencia: true,
+        historialIncompleto: primeraCuenta >= 3 && cobrosPrevios.length === 0
+      };
+    }
   }
 
   const esSegundo = cobrosPrevios.length === 1 || (cobrosPrevios.length === 0 && primeraCuenta === 2);
@@ -159,10 +186,68 @@ function resolverSecuenciaCobros({
   };
 }
 
-function extraerCodigosContratoDeTexto(texto) {
-  const norm = normalizarTextoSia(texto);
-  const matches = norm.match(/\b\d{3,6}-20\d{2}\b/g) || [];
-  return Array.from(new Set(matches));
+function extraerCodigosContratoDeTexto(texto, codigoEsperado = '') {
+  const norm = normalizarTextoSia(texto)
+    // Eliminar códigos de proceso SECOP II (ej. DC-SED-CD-306-2026) para evitar falsos positivos
+    .replace(/\b[A-Z]{2,5}(?:-[A-Z0-9]{2,6}){1,4}-\d{1,6}-20\d{2}\b/g, ' ');
+
+  const set = new Set();
+  for (const m of norm.matchAll(/\b(\d{3,6})-20(\d{2})\b/g)) {
+    set.add(`${m[1]}-20${m[2]}`);
+  }
+  for (const m of norm.matchAll(/\b(\d{4})(20\d{2})\b/g)) {
+    set.add(`${m[1]}-${m[2]}`);
+  }
+
+  const espMatch = normalizarTextoSia(codigoEsperado).match(/^(\d{3,6})-(20\d{2})$/);
+  const anioPorDefecto = espMatch ? espMatch[2] : (norm.match(/\b(20\d{2})\b/)?.[1] || '');
+  if (anioPorDefecto) {
+    for (const m of norm.matchAll(/\bCONTRATO\s+(?:N[°ºO.]?\s*)?(\d{3,6})\b(?!\s*[-/]\s*20\d{2})/g)) {
+      set.add(`${m[1]}-${anioPorDefecto}`);
+    }
+  }
+
+  return Array.from(set);
+}
+
+function clasificarContenidoDocumentoSia(textoExtraido = '', nombreArchivo = '') {
+  const norm = normalizarTextoSia(textoExtraido);
+  const componentes = [];
+
+  if (/\bREGISTRO\s+PRESUPUESTAL\b|\bCERTIFICADO\s+DE\s+REGISTRO\s+PRESUPUESTAL\b|\bCRP\b/i.test(norm)) {
+    componentes.push('REGISTRO_PRESUPUESTAL');
+  }
+  if (/\bCUENTA\s+DE\s+COBRO\b|\bF-GF-02\b/i.test(norm)) {
+    componentes.push('CUENTA_COBRO');
+  }
+  if (/\bFACTURA\s+(?:ELECTR[ÓO]NICA|DE\s+VENTA)\b/i.test(norm)) {
+    componentes.push('FACTURA');
+  }
+  if (/\bINFORME\s+(?:DE\s+CONTRATISTA|DE\s+ACTIVIDADES|MENSUAL\s+DE\s+ACTIVIDADES|DE\s+SUPERVISI[ÓO]N)\b|\bGC-F04\b/i.test(norm)) {
+    componentes.push('INFORME_ACTIVIDADES');
+  }
+  if (/\bCOMPROBANTE\s+DE\s+EGRESO\b|\bORDEN\s+DE\s+PAGO\b|\bEGRESO\s+N[°ºO.]?\b/i.test(norm)) {
+    componentes.push('SOPORTE_PAGO');
+  }
+
+  if (componentes.length >= 2) {
+    return { tipoContenido: 'DOCUMENTO_MIXTO', componentes, esMixto: true };
+  }
+  if (componentes.length === 1) {
+    return { tipoContenido: componentes[0], componentes, esMixto: false };
+  }
+
+  const nomNorm = normalizarTextoSia(nombreArchivo);
+  if (/FACTURA|CUENTA/.test(nomNorm)) {
+    return { tipoContenido: 'CUENTA_COBRO', componentes: ['CUENTA_COBRO'], esMixto: false };
+  }
+  if (/COMPROBANTE|EGRESO|PAGO/.test(nomNorm)) {
+    return { tipoContenido: 'SOPORTE_PAGO', componentes: ['SOPORTE_PAGO'], esMixto: false };
+  }
+  if (/INFORME/.test(nomNorm)) {
+    return { tipoContenido: 'INFORME_ACTIVIDADES', componentes: ['INFORME_ACTIVIDADES'], esMixto: false };
+  }
+  return { tipoContenido: 'DESCONOCIDO', componentes: [], esMixto: false };
 }
 
 function extraerCuentasDeContenidoONombre({ textoExtraido = '', nombreArchivo = '' }) {
@@ -170,10 +255,12 @@ function extraerCuentasDeContenidoONombre({ textoExtraido = '', nombreArchivo = 
   const limpio = normalizarTextoSia(textoExtraido).replace(FALSE_ACCOUNT_CONTEXT_RE, ' ');
 
   if (limpio) {
+    const mesesRe = '(?:ENERO|FEBRERO|MARZO|ABRIL|MAYO|JUNIO|JULIO|AGOSTO|SEPTIEMBRE|SETIEMBRE|OCTUBRE|NOVIEMBRE|DICIEMBRE)';
     const patronesTexto = [
-      /CUENTAS?\s+(?:DE\s+COBRO\s+)?(?:N[°ºO.]?\s*)?([0-9,\sY&AL-]{1,24})/g,
-      /(?:PAGO|CTA\.?)\s*(?:N[°ºO.]?\s*)?(\d{1,2}(?:\s*(?:Y|,|AL|-)\s*\d{1,2})*)/g,
-      /(?:INFORME|COMPROBANTE(?:\s+DE\s+EGRESO)?)\s+(?:DE\s+SUPERVISI[ÓO]N\s+|DEL\s+CONTRATISTA\s+)?(?:CUENTA|PAGO)?\s*#?\s*(\d{1,2})/g
+      new RegExp(`CUENTAS?\\s+(?:DE\\s+COBRO\\s+)?(?:N[°ºO.]?\\s*)?([0-9,\\sY&AL-]{1,24})(?![\\d.,/%])(?!\\s+DE\\s+${mesesRe}\\b)`, 'g'),
+      new RegExp(`(?:PAGO|CTA\\.?)\\s*(?:N[°ºO.]?\\s*)?(?:PAGO\\s*)?0*(\\d{1,2}(?:\\s*(?:Y|,|AL|-)\\s*0*\\d{1,2})*)(?![\\d.,/%])(?!\\s+DE\\s+${mesesRe}\\b)`, 'g'),
+      /\bACTA\s+N[°ºO.]?\s*0*(\d{1,2})(?![\d.,/%])\b/g,
+      /(?:INFORME|COMPROBANTE(?:\s+DE\s+EGRESO)?)\s+(?:DE\s+SUPERVISI[ÓO]N\s+|DEL\s+CONTRATISTA\s+)?(?:CUENTA|PAGO)?\s*#?\s*0*(\d{1,2})(?![\d.,/%])/g
     ];
     for (const re of patronesTexto) {
       for (const m of limpio.matchAll(re)) {
@@ -187,7 +274,8 @@ function extraerCuentasDeContenidoONombre({ textoExtraido = '', nombreArchivo = 
   const nombreNorm = normalizarTextoSia(nombreArchivo);
   if (nombreNorm) {
     const patronesNombre = [
-      /(?:CUENTA|CTA|PAGO|COBRO)[_\s#-]*(\d{1,2}(?:[_\s-]*(?:Y|AL|-)[_\s-]*\d{1,2})*)/g,
+      /(?:CUENTA|CTA|PAGO|COBRO|ACTA)[_\s.-]*(?:N[°ºO.]?[_\s.-]*)?0*(\d{1,2}(?:[_\s-]*(?:Y|AL|-)[_\s-]*\d{1,2})*)/g,
+      /(?:SUPERVISOR|CONTRATISTA)[_\s.-]+(?:N[°ºO.]?[_\s.-]*)?0*(\d{1,2})(?=[_\s.-]|$)/g,
       /\b(\d{1,2})[_\s-]*Y[_\s-]*(\d{1,2})\b/g
     ];
     for (const re of patronesNombre) {
@@ -246,23 +334,30 @@ function verificarCorrespondenciaDocumentoSia({
 
   const codigoObjNorm = normalizarTextoSia(codigoContrato);
   const requeridas = new Set(cobroAnterior.cuentas);
+  const minRequerida = Math.min(...cobroAnterior.cuentas);
   const actualesSet = new Set(cobroActual);
 
   let candidatoSinConfirmacion = null;
   let detalleRechazo = null;
+  let soloCuentaMasAntigua = null;
 
   for (const arch of archivos) {
     const texto = String(arch?.textoExtraido || '');
     const nombre = String(arch?.nombreArchivo || '');
-    const codigosEnTexto = extraerCodigosContratoDeTexto(texto);
+    const codigosEnTexto = extraerCodigosContratoDeTexto(texto, codigoContrato);
 
     if (codigosEnTexto.length > 0 && !codigosEnTexto.includes(codigoObjNorm)) {
       detalleRechazo = `El archivo "${nombre}" hace referencia a otro contrato (${codigosEnTexto.join(', ')}) y no a ${codigoContrato}.`;
       continue;
     }
 
+    const clasif = clasificarContenidoDocumentoSia(texto, nombre);
     const cuentasArch = extraerCuentasDeContenidoONombre({ textoExtraido: texto, nombreArchivo: nombre });
     const cubreAnterior = Array.from(requeridas).every(c => cuentasArch.includes(c));
+    const esPrimerCobroAcumulado = Boolean(cobroAnterior.esAcumulado && cobroAnterior.primeraCuenta === 1);
+    const cubrePorOrdenPrimerPago = esPrimerCobroAcumulado
+      && cuentasArch.includes(1)
+      && !cuentasArch.some(c => actualesSet.has(c));
     const soloActual = cuentasArch.length > 0
       && cuentasArch.every(c => actualesSet.has(c) && !requeridas.has(c));
 
@@ -271,8 +366,12 @@ function verificarCorrespondenciaDocumentoSia({
       continue;
     }
 
-    if (cubreAnterior) {
+    if (cubreAnterior || cubrePorOrdenPrimerPago) {
       const fuenteEv = texto ? 'contenido del PDF y metadatos' : 'nombre/metadatos del archivo en SIA';
+      const compTxt = clasif.esMixto ? ` · Documento mixto (${clasif.componentes.join(' + ')})` : '';
+      const evidencia = (!cubreAnterior && cubrePorOrdenPrimerPago)
+        ? `Verificado "${nombre}" (${fuenteEv}${compTxt}) como 1er cobro (Pago 01 / ${cobroAnterior.etiqueta}) para contrato ${codigoContrato}.`
+        : `Verificado "${nombre}" (${fuenteEv}${compTxt}) para contrato ${codigoContrato} y ${cobroAnterior.etiqueta}.`;
       return {
         codigo: docRequerido.codigo,
         nombreSIA: docRequerido.nombreSIA,
@@ -280,8 +379,19 @@ function verificarCorrespondenciaDocumentoSia({
         archivoCoincidente: nombre,
         fechaCarga: arch.fechaCarga || null,
         cuentasDetectadas: cuentasArch,
-        evidencia: `Verificado "${nombre}" (${fuenteEv}) para contrato ${codigoContrato} y ${cobroAnterior.etiqueta}.`
+        clasificacionContenido: clasif.tipoContenido,
+        componentesDetectados: clasif.componentes,
+        evidencia
       };
+    }
+
+    if (cuentasArch.length > 0 && cuentasArch.every(c => c < minRequerida)) {
+      soloCuentaMasAntigua = {
+        nombre,
+        cuentasArch,
+        clasif
+      };
+      continue;
     }
 
     if (!candidatoSinConfirmacion) {
@@ -289,9 +399,23 @@ function verificarCorrespondenciaDocumentoSia({
         nombre,
         fechaCarga: arch.fechaCarga || null,
         cuentasArch,
+        clasif,
         tieneTexto: texto.length >= 20
       };
     }
+  }
+
+  if (soloCuentaMasAntigua && !candidatoSinConfirmacion) {
+    return {
+      codigo: docRequerido.codigo,
+      nombreSIA: docRequerido.nombreSIA,
+      estado: 'FALTANTE',
+      archivoCoincidente: soloCuentaMasAntigua.nombre,
+      cuentasDetectadas: soloCuentaMasAntigua.cuentasArch,
+      clasificacionContenido: soloCuentaMasAntigua.clasif.tipoContenido,
+      componentesDetectados: soloCuentaMasAntigua.clasif.componentes,
+      evidencia: `En "${docRequerido.nombreSIA}" existe "${soloCuentaMasAntigua.nombre}" (Cuenta ${formatearListaCuentas(soloCuentaMasAntigua.cuentasArch)}), pero aún falta cargar el soporte de ${cobroAnterior.etiqueta}.`
+    };
   }
 
   if (candidatoSinConfirmacion) {
@@ -302,6 +426,8 @@ function verificarCorrespondenciaDocumentoSia({
       archivoCoincidente: candidatoSinConfirmacion.nombre,
       fechaCarga: candidatoSinConfirmacion.fechaCarga,
       cuentasDetectadas: candidatoSinConfirmacion.cuentasArch,
+      clasificacionContenido: candidatoSinConfirmacion.clasif.tipoContenido,
+      componentesDetectados: candidatoSinConfirmacion.clasif.componentes,
       evidencia: `Existe "${candidatoSinConfirmacion.nombre}" en "${docRequerido.nombreSIA}", pero no contiene información suficiente para confirmar que corresponde a ${cobroAnterior.etiqueta}.`
     };
   }
@@ -415,10 +541,13 @@ function validarRequisitosSiaObserva({
     const descCuentas = formatearListaCuentas(secuencia.cuentasActuales);
     return {
       estado: ESTADOS_VALIDACION_SIA.CUMPLE,
+      viabilidadTramite: 'VIABLE',
       codigoContrato,
       contratoExisteEnSia: true,
       siaIdc,
       secuencia,
+      cuentasEnTramite: secuencia.cuentasActuales || [],
+      cuentasAnteriores: [],
       documentosExigidos: [],
       documentosVerificados: [],
       observaciones: [],
@@ -477,12 +606,24 @@ function validarRequisitosSiaObserva({
     resumenTexto = `REQUIERE VERIFICACIÓN: Existen archivos en SIA Observa, pero no fue posible confirmar con certeza el contenido/secuencia de ${cobroAnt.etiqueta}.`;
   }
 
+  const cuentasEnTramite = secuencia.cuentasActuales || [];
+  const primeraEnTramite = cuentasEnTramite.length > 0 ? Math.min(...cuentasEnTramite) : 0;
+  const cuentasAnteriores = (!secuencia.esPrimerCobro && primeraEnTramite > 1)
+    ? Array.from({ length: primeraEnTramite - 1 }, (_, i) => i + 1)
+    : [];
+  const viabilidadTramite = estado === ESTADOS_VALIDACION_SIA.CUMPLE
+    ? 'VIABLE'
+    : (estado === ESTADOS_VALIDACION_SIA.NO_CUMPLE ? 'BLOQUEADO' : 'REQUIERE_REVISION_HUMANA');
+
   return {
     estado,
+    viabilidadTramite,
     codigoContrato,
     contratoExisteEnSia: true,
     siaIdc,
     secuencia,
+    cuentasEnTramite,
+    cuentasAnteriores,
     documentosExigidos: DOCUMENTOS_EJECUCION_SIA.map(d => d.nombreSIA),
     documentosVerificados: verificados,
     observaciones,
@@ -497,6 +638,8 @@ module.exports = {
   DOCUMENTOS_EJECUCION_SIA,
   normalizarHistorialCobros,
   resolverSecuenciaCobros,
+  extraerCodigosContratoDeTexto,
+  clasificarContenidoDocumentoSia,
   extraerCuentasDeContenidoONombre,
   verificarCorrespondenciaDocumentoSia,
   validarRequisitosSiaObserva

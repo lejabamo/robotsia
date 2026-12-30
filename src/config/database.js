@@ -593,6 +593,7 @@ const siaVerificaciones = {
       cotejo: parsed.cotejo || null,
       documentosLegalidadAnexados: parsed.documentosLegalidadAnexados || [],
       validacionRequisitosSia: parsed.validacionRequisitosSia || null,
+      auditoriaCruzadaSiaSecop: parsed.auditoriaCruzadaSiaSecop || null,
       errorMensaje: row.error_mensaje || null,
       verificadoEn: row.verificado_en || null
     };
