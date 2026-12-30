@@ -775,6 +775,87 @@ async function recuperarSolicitudRapido(solicitudId) {
   }
 }
 
+function formatBadgeAuditoriaCruzada(estado) {
+  if (estado === 'APROBADO') return '<span class="badge badge-done" style="font-size:0.76rem">✅ APROBADO</span>';
+  if (estado === 'COINCIDENCIA_PARCIAL') return '<span class="badge badge-pending" style="font-size:0.76rem">🟡 COINCIDENCIA PARCIAL</span>';
+  if (estado === 'NO_COINCIDE') return '<span class="badge badge-error" style="font-size:0.76rem">🔴 NO COINCIDE</span>';
+  if (estado === 'NO_ENCONTRADO') return '<span class="badge badge-pending" style="font-size:0.76rem">⚠️ NO ENCONTRADO</span>';
+  if (estado === 'ERROR_DESCARGA') return '<span class="badge badge-error" style="font-size:0.76rem">⚪ ERROR DE DESCARGA</span>';
+  return '<span class="badge badge-active" style="font-size:0.76rem">🔵 PENDIENTE DE REVISIÓN</span>';
+}
+
+function renderSeccionAuditoriaCruzada(auditoria) {
+  if (!auditoria || !Array.isArray(auditoria.categorias)) return '';
+  const res = auditoria.resumen || {};
+  const rows = [];
+  for (const cat of auditoria.categorias) {
+    if (!cat.documentos || cat.documentos.length === 0) {
+      rows.push(`
+        <tr>
+          <td><strong>${esc(cat.nombreSIA)}</strong><div style="font-size:0.76rem;color:var(--text-3)">Botón azul: ${esc(cat.contadorBotonAzul ?? 0)}</div></td>
+          <td>—</td>
+          <td>—</td>
+          <td>${formatBadgeAuditoriaCruzada('NO_ENCONTRADO')}</td>
+          <td style="font-size:0.84rem">Sin archivos registrados en SIA Observa para esta categoría.</td>
+        </tr>
+      `);
+      continue;
+    }
+    for (const d of cat.documentos) {
+      rows.push(`
+        <tr>
+          <td>
+            <strong>${esc(cat.nombreSIA)}</strong>
+            <div style="font-size:0.76rem;color:var(--text-3)">Botón azul: ${esc(cat.contadorBotonAzul ?? 0)} ${d.esMasReciente ? '· <strong>Más reciente</strong>' : ''}</div>
+          </td>
+          <td style="font-size:0.84rem">
+            <strong>${esc(d.documentoOrigenSia || '-')}</strong>
+            <div style="font-size:0.75rem;color:var(--text-3)">SIA · ${esc(d.fechaCargaSia || '-')} · <code>${esc((d.hashSia || '').slice(0, 12) || '-')}</code></div>
+          </td>
+          <td style="font-size:0.84rem">
+            <strong>${esc(d.documentoEquivalenteSecop ? limpiarNombreArchivoVisible(d.documentoEquivalenteSecop) : '—')}</strong>
+            ${d.hashSecop ? `<div style="font-size:0.75rem;color:var(--text-3)">SECOP II · Similitud ${Math.round((d.similitudContenido || 0) * 100)}% · <code>${esc(d.hashSecop.slice(0, 12))}</code></div>` : ''}
+          </td>
+          <td>${formatBadgeAuditoriaCruzada(d.estado)}</td>
+          <td style="font-size:0.84rem">
+            <div>${esc(d.justificacion || '')}</div>
+            ${(d.diferencias || []).length > 0 ? `<div style="color:var(--danger);font-size:0.78rem;margin-top:3px">Diferencias: ${esc(d.diferencias.join(' · '))}</div>` : ''}
+          </td>
+        </tr>
+      `);
+    }
+  }
+
+  return `
+    <div class="section" style="margin-top:16px">
+      <div class="section-header" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
+        <div class="section-title" style="font-size:1.05rem">🔄 Auditoría Cruzada SIA Observa ↔ SECOP II</div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;font-size:0.8rem">
+          ${formatBadgeAuditoriaCruzada(auditoria.estadoGlobal)}
+          <span class="badge badge-done">✅ ${res.aprobados || 0}</span>
+          <span class="badge badge-pending">🟡 ${res.coincidenciaParcial || 0}</span>
+          <span class="badge badge-error">🔴 ${res.noCoincide || 0}</span>
+          <span class="badge badge-pending">⚠️ ${res.noEncontrado || 0}</span>
+        </div>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Categoría SIA</th>
+              <th>Origen SIA Observa</th>
+              <th>Equivalente SECOP II</th>
+              <th>Estado</th>
+              <th>Evidencia y Justificación</th>
+            </tr>
+          </thead>
+          <tbody>${rows.join('')}</tbody>
+        </table>
+      </div>
+    </div>
+  `;
+}
+
 function renderTarjetaVerificacionSia(verifSia) {
   if (!verifSia || !verifSia.consultado) return '';
   const ib = verifSia.informacionBasica || null;
@@ -824,6 +905,42 @@ function renderTarjetaVerificacionSia(verifSia) {
     `;
   }
 
+  const audCruzada = verifSia.auditoriaCruzadaSiaSecop || null;
+  const audBadgeHtml = audCruzada?.resumen
+    ? `<div style="margin-top:6px;font-size:0.84rem;display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+        <strong>Auditoría Cruzada SIA ↔ SECOP II:</strong> ${formatBadgeAuditoriaCruzada(audCruzada.estadoGlobal)}
+        <span>✅ ${audCruzada.resumen.aprobados || 0} Aprobado(s)</span>
+        <span>🟡 ${audCruzada.resumen.coincidenciaParcial || 0} Parcial(es)</span>
+        <span>🔴 ${audCruzada.resumen.noCoincide || 0} No coincide(n)</span>
+        <span>⚠️ ${audCruzada.resumen.noEncontrado || 0} No encontrado(s)</span>
+      </div>`
+    : '';
+
+  const cTramite = (valReq?.cuentasEnTramite || valReq?.secuencia?.cuentasActuales || []).join(', ');
+  const cAnteriores = (valReq?.cuentasAnteriores || []).join(', ');
+  const viabTxt = valReq?.viabilidadTramite || (valReq?.estado === 'CUMPLE' ? 'VIABLE' : (valReq?.estado === 'NO_CUMPLE' ? 'BLOQUEADO' : 'REQUIERE_REVISION_HUMANA'));
+  const viabCls = viabTxt === 'VIABLE' ? 'badge-done' : (viabTxt === 'BLOQUEADO' ? 'badge-error' : 'badge-pending');
+  const dimensionesHtml = `
+    <div style="margin-top:8px;display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:8px;font-size:0.8rem">
+      <div style="padding:6px 8px;border-radius:6px;background:rgba(255,255,255,0.65);border:1px solid var(--border)">
+        <div style="color:var(--text-3)">1. Datos contractuales</div>
+        <strong>${esc(resumenCot)}</strong>
+      </div>
+      <div style="padding:6px 8px;border-radius:6px;background:rgba(255,255,255,0.65);border:1px solid var(--border)">
+        <div style="color:var(--text-3)">2. Concordancia SIA ↔ SECOP</div>
+        ${audCruzada?.estadoGlobal ? formatBadgeAuditoriaCruzada(audCruzada.estadoGlobal) : '<strong>Sin cotejo</strong>'}
+      </div>
+      <div style="padding:6px 8px;border-radius:6px;background:rgba(255,255,255,0.65);border:1px solid var(--border)">
+        <div style="color:var(--text-3)">3. Requisitos SIA (${cAnteriores ? `Ant: ${esc(cAnteriores)}` : '1er cobro'})</div>
+        ${estadoSiaBadge || '<strong>-</strong>'}
+      </div>
+      <div style="padding:6px 8px;border-radius:6px;background:rgba(255,255,255,0.65);border:1px solid var(--border)">
+        <div style="color:var(--text-3)">4. Viabilidad (${cTramite ? `Trámite: ${esc(cTramite)}` : 'Contrato'})</div>
+        <span class="badge ${viabCls}" style="font-size:0.74rem">${esc(viabTxt)}</span>
+      </div>
+    </div>
+  `;
+
   const boxWarn = verifSia.estadoCotejo === 'DISCREPANCIAS_DETECTADAS' || (valReq && valReq.estado !== 'CUMPLE');
   return `
     <div class="exp-alert-box ${boxWarn ? '' : 'ok'}" style="margin-bottom:12px">
@@ -834,7 +951,9 @@ function renderTarjetaVerificacionSia(verifSia) {
           <span style="font-size:0.82rem;color:var(--text-3)">Estado SIA: ${esc(ib?.estadoContrato || '-')} · ${esc(formatBogotaDateTime(verifSia.verificadoEn))}</span>
         </div>
       </div>
-      ${valReq?.resumenTexto ? `<div style="margin-top:5px;font-size:0.89rem">${esc(valReq.resumenTexto)}</div>` : ''}
+      ${dimensionesHtml}
+      ${valReq?.resumenTexto ? `<div style="margin-top:6px;font-size:0.89rem">${esc(valReq.resumenTexto)}</div>` : ''}
+      ${audBadgeHtml}
       ${docsReqHtml}
       ${obsHtml}
       ${ib ? `
@@ -1672,6 +1791,33 @@ function renderTabConflictosYSlots(data) {
     </div>
   `;
 
+  const conflictosCruzados = data.verificacionSia?.auditoriaCruzadaSiaSecop?.conflictosDetectados || [];
+  if (conflictosCruzados.length > 0) {
+    html += `
+      <div class="section">
+        <div class="section-header">
+          <div class="section-title" style="font-size:1.05rem;color:var(--danger)">🔄 Diferencias en Auditoría Cruzada SIA Observa ↔ SECOP II (${conflictosCruzados.length})</div>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Categoría</th><th>Archivo SIA</th><th>Equivalente SECOP II</th><th>Estado</th><th>Detalle</th></tr></thead>
+            <tbody>
+              ${conflictosCruzados.map(c => `
+                <tr>
+                  <td><strong>${esc(c.categoriaNombreSIA || c.categoria)}</strong></td>
+                  <td>${esc(c.documentoOrigenSia || '—')}</td>
+                  <td>${esc(c.documentoEquivalenteSecop ? limpiarNombreArchivoVisible(c.documentoEquivalenteSecop) : '—')}</td>
+                  <td>${formatBadgeAuditoriaCruzada(c.estado)}</td>
+                  <td style="font-size:0.85rem">${esc(c.justificacion || '')}</td>
+                </tr>
+              `).join('')}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    `;
+  }
+
   return html;
 }
 
@@ -1804,6 +1950,8 @@ function renderTabInventarioYEvidencias(data) {
         </table>
       </div>
     </div>
+
+    ${renderSeccionAuditoriaCruzada(data.verificacionSia?.auditoriaCruzadaSiaSecop)}
 
     <div class="section">
       <div class="section-header"><div class="section-title" style="font-size:1.05rem">🔍 Segmentos Lógicos, Cuenta/Periodo y Evidencias por Página (${segs.length})</div></div>
