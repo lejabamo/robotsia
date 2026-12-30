@@ -34,6 +34,9 @@ const {
   construirResumenTramite,
   esNombreContratistaValido
 } = require('../../v2/core/expediente/domain/valueObjects/CuentaCobroPolicy');
+const {
+  validarRequisitosSiaObserva
+} = require('../../v2/application/ValidarRequisitosSiaObservaService');
 
 function createExpedienteRouter({
   database,
@@ -322,6 +325,24 @@ function createExpedienteRouter({
       const persisted = (await repo.obtenerAnalisisPorSolicitud(solicitudId, cuentaNum))
         || (await repo.obtenerAnalisisPorSolicitud(solicitudId));
 
+      const obtenerVerificacionSiaConSecuencia = () => {
+        const verif = database.siaVerificaciones.obtenerUltimaPorSolicitud(solicitudId, solicitud.contrato);
+        if (verif && verif.consultado && !verif.validacionRequisitosSia) {
+          const hist = typeof solicitudesRepo.listarPorContrato === 'function'
+            ? solicitudesRepo.listarPorContrato(solicitud.contrato).filter(x => Number(x.id) !== Number(solicitudId))
+            : [];
+          verif.validacionRequisitosSia = validarRequisitosSiaObserva({
+            codigoContrato: solicitud.contrato,
+            contratoExisteEnSia: verif.existe,
+            siaIdc: verif.siaIdc,
+            cuentasSolicitadas: solicitud.numero_pago,
+            historialCobros: hist,
+            documentosLegalidadAnexados: verif.documentosLegalidadAnexados || []
+          });
+        }
+        return verif;
+      };
+
       if (!persisted) {
         const infoContratista = resolverContratistaOficialContrato(solicitud.contrato, null, solicitud);
         const resumenTramite = construirResumenTramite({
@@ -354,7 +375,7 @@ function createExpedienteRouter({
               errores: solicitud.errores || null
             },
             resumenTramite,
-            verificacionSia: database.siaVerificaciones.obtenerUltimaPorSolicitud(solicitudId, solicitud.contrato),
+            verificacionSia: obtenerVerificacionSiaConSecuencia(),
             almacenamiento: {
               carpetaAislada: path.basename(downloadDir),
               totalPdfsLocales: archivosLocales.length,
@@ -592,7 +613,7 @@ function createExpedienteRouter({
             errores: solicitud.errores || null
           },
           resumenTramite,
-          verificacionSia: database.siaVerificaciones.obtenerUltimaPorSolicitud(solicitudId, solicitud.contrato),
+          verificacionSia: obtenerVerificacionSiaConSecuencia(),
           almacenamiento: {
             carpetaAislada: path.basename(downloadDir),
             totalPdfsLocales: archivosLocales.length,
@@ -865,6 +886,24 @@ function createExpedienteRouter({
       const persisted = (await repo.obtenerAnalisisPorSolicitud(solicitudId, cuentaNum))
         || (await repo.obtenerAnalisisPorSolicitud(solicitudId));
 
+      const obtenerVerificacionSiaConSecuencia = () => {
+        const verif = database.siaVerificaciones.obtenerUltimaPorSolicitud(solicitudId, solicitud.contrato);
+        if (verif && verif.consultado && !verif.validacionRequisitosSia) {
+          const hist = typeof solicitudesRepo.listarPorContrato === 'function'
+            ? solicitudesRepo.listarPorContrato(solicitud.contrato).filter(x => Number(x.id) !== Number(solicitudId))
+            : [];
+          verif.validacionRequisitosSia = validarRequisitosSiaObserva({
+            codigoContrato: solicitud.contrato,
+            contratoExisteEnSia: verif.existe,
+            siaIdc: verif.siaIdc,
+            cuentasSolicitadas: solicitud.numero_pago,
+            historialCobros: hist,
+            documentosLegalidadAnexados: verif.documentosLegalidadAnexados || []
+          });
+        }
+        return verif;
+      };
+
       if (!persisted) {
         return res.status(409).json({ error: 'Debe ejecutar el análisis documental antes de resolver conflictos' });
       }
@@ -991,6 +1030,24 @@ function createExpedienteRouter({
       const repo = resolveRepo();
       const persisted = (await repo.obtenerAnalisisPorSolicitud(solicitudId, cuentaNum))
         || (await repo.obtenerAnalisisPorSolicitud(solicitudId));
+
+      const obtenerVerificacionSiaConSecuencia = () => {
+        const verif = database.siaVerificaciones.obtenerUltimaPorSolicitud(solicitudId, solicitud.contrato);
+        if (verif && verif.consultado && !verif.validacionRequisitosSia) {
+          const hist = typeof solicitudesRepo.listarPorContrato === 'function'
+            ? solicitudesRepo.listarPorContrato(solicitud.contrato).filter(x => Number(x.id) !== Number(solicitudId))
+            : [];
+          verif.validacionRequisitosSia = validarRequisitosSiaObserva({
+            codigoContrato: solicitud.contrato,
+            contratoExisteEnSia: verif.existe,
+            siaIdc: verif.siaIdc,
+            cuentasSolicitadas: solicitud.numero_pago,
+            historialCobros: hist,
+            documentosLegalidadAnexados: verif.documentosLegalidadAnexados || []
+          });
+        }
+        return verif;
+      };
 
       if (!persisted) {
         return res.status(409).json({

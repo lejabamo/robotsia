@@ -384,6 +384,15 @@ const solicitudes = {
     `).run(JSON.stringify(datos), datos.tipo, id);
   },
 
+  listarPorContrato(codigoContrato) {
+    return getDb().prepare(`
+      SELECT id, contrato, numero_pago, estado, created_at
+      FROM solicitudes
+      WHERE UPPER(REPLACE(TRIM(contrato), ' ', '')) = UPPER(REPLACE(TRIM(?), ' ', ''))
+      ORDER BY id ASC
+    `).all(String(codigoContrato || ''));
+  },
+
   setCertificado(id, ruta) {
     getDb().prepare('UPDATE solicitudes SET ruta_certificado = ? WHERE id = ?').run(ruta, id);
   },
@@ -582,6 +591,8 @@ const siaVerificaciones = {
       estadoCotejo: row.estado_cotejo || null,
       informacionBasica: parsed.informacionBasica || null,
       cotejo: parsed.cotejo || null,
+      documentosLegalidadAnexados: parsed.documentosLegalidadAnexados || [],
+      validacionRequisitosSia: parsed.validacionRequisitosSia || null,
       errorMensaje: row.error_mensaje || null,
       verificadoEn: row.verificado_en || null
     };

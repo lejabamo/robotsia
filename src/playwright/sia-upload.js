@@ -14,6 +14,7 @@
 const { chromium } = require('playwright');
 const path = require('path');
 const fs = require('fs');
+const pdfParse = require('pdf-parse');
 require('dotenv').config();
 
 const { conReintentos, esperar } = require('../utils/helpers');
@@ -520,6 +521,98 @@ async function confirmarModalOkSia(page, selectors) {
   }
 }
 
+async function extraerDocumentosLegalidadAnexadosSia(page, options = {}) {
+  const descargarContenidoEjecucion = Boolean(options.descargarContenidoEjecucion);
+
+  const filas = await page.evaluate(() => {
+    const tables = Array.from(document.querySelectorAll('table'));
+    const target = tables.find(t => {
+      const ths = Array.from(t.querySelectorAll('th')).map(x => (x.innerText || '').trim().toUpperCase());
+      return ths.some(x => x.includes('ETAPA')) && ths.some(x => x.includes('ARCHIVOS'));
+    });
+    if (!target) return [];
+
+    const origin = window.location.origin;
+    return Array.from(target.querySelectorAll('tbody tr')).map(tr => {
+      const tds = Array.from(tr.children).filter(el => el.tagName === 'TD');
+      if (tds.length < 3) return null;
+
+      const etapaFase = (tds[0]?.innerText || '').replace(/\s+/g, ' ').trim();
+      const descripcion = (tds[1]?.innerText || '').replace(/\s+/g, ' ').trim();
+      const archivosTxt = (tds[2]?.innerText || '').replace(/\s+/g, ' ').trim();
+      const requisito = (tds[3]?.innerText || '').replace(/\s+/g, ' ').trim();
+
+      const links = Array.from(tr.querySelectorAll('ul.dropdown-menu li a, .dropdown-menu a')).map(a => {
+        const rawText = (a.innerText || a.textContent || '').replace(/\s+/g, ' ').trim();
+        const parts = rawText.split('-->').map(p => p.trim());
+        const href = a.getAttribute('href') || '';
+        let urlCompleta = null;
+        if (href && !/^javascript:/i.test(href)) {
+          try {
+            urlCompleta = new URL(href, origin).toString();
+          } catch (_) {
+            urlCompleta = null;
+          }
+        }
+        return {
+          nombreArchivo: parts[0] || rawText,
+          fechaCarga: parts[1] || null,
+          textoOriginal: rawText,
+          href,
+          urlCompleta
+        };
+      });
+
+      const qtyMatch = archivosTxt.match(/\d+/);
+      return {
+        etapaFase,
+        descripcion,
+        cantidadArchivos: qtyMatch ? parseInt(qtyMatch[0], 10) : links.length,
+        requisito,
+        archivos: links
+      };
+    }).filter(Boolean);
+  });
+
+  if (descargarContenidoEjecucion && page.request) {
+    const ejecRegex = /En\s+Ejecuci[oó]n|INFORMES?\s+DE\s+SUPERVISI|INFORMES?\s+POR\s+PARTE\s+DEL\s+CONTRATISTA|PAGOS\s+REALIZADOS|FACTURAS?\s+O\s+CUENTAS/i;
+    for (const fila of filas) {
+      if (!ejecRegex.test(`${fila.etapaFase} ${fila.descripcion}`)) continue;
+      for (const arch of fila.archivos) {
+        if (!arch.urlCompleta) continue;
+        try {
+          const resp = await page.request.get(arch.urlCompleta, { timeout: 15000 });
+          if (!resp.ok()) {
+            arch.metodoLectura = `HTTP_${resp.status()}`;
+            continue;
+          }
+          const buf = await resp.body();
+          if (!buf || buf.length > 8 * 1024 * 1024) {
+            arch.metodoLectura = 'ARCHIVO_MUY_GRANDE';
+            continue;
+          }
+          if (buf.slice(0, 4).toString('utf8') === '%PDF') {
+            const parsed = await pdfParse(buf);
+            const txt = String(parsed?.text || '').replace(/\s+/g, ' ').trim();
+            if (txt.length >= 20) {
+              arch.textoExtraido = txt.slice(0, 8000);
+              arch.metodoLectura = 'SIA_PDF_TEXT';
+            } else {
+              arch.metodoLectura = 'SIA_PDF_SIN_TEXTO';
+            }
+          } else {
+            arch.metodoLectura = 'NO_PDF';
+          }
+        } catch (err) {
+          arch.metodoLectura = `ERROR_LECTURA:${err.message}`;
+        }
+      }
+    }
+  }
+
+  return filas;
+}
+
 /**
  * Consulta en modo estrictamente solo lectura si un contrato existe en SIA Observa.
  *
@@ -589,6 +682,7 @@ async function consultarContratoEnSia(codigoContrato, options = {}) {
     await page.screenshot({ path: screenshotPath, fullPage: true });
 
     let informacionBasica = null;
+    let documentosLegalidadAnexados = [];
     let resumenUrl = null;
     let screenshotResumen = null;
     let screenshotResumenPath = null;
@@ -609,6 +703,9 @@ async function consultarContratoEnSia(codigoContrato, options = {}) {
       }
 
       informacionBasica = await extraerInformacionBasicaResumenSia(page, selectors);
+      documentosLegalidadAnexados = await extraerDocumentosLegalidadAnexadosSia(page, {
+        descargarContenidoEjecucion: Boolean(options.descargarContenidoEjecucion)
+      });
       resumenUrl = page.url();
       screenshotResumen = `sia_resumen_${safeCode}.png`;
       screenshotResumenPath = path.join(SCREENSHOTS_DIR, screenshotResumen);
@@ -616,7 +713,7 @@ async function consultarContratoEnSia(codigoContrato, options = {}) {
     }
 
     log.info(
-      `Consulta SIA Observa completada para ${codigoLimpio}: existe=${resultadoBusqueda.existe}, totalEncontrados=${resultadoBusqueda.totalEncontrados}`
+      `Consulta SIA Observa completada para ${codigoLimpio}: existe=${resultadoBusqueda.existe}, totalEncontrados=${resultadoBusqueda.totalEncontrados}, anexados=${documentosLegalidadAnexados.length}`
     );
 
     return {
@@ -624,6 +721,7 @@ async function consultarContratoEnSia(codigoContrato, options = {}) {
       modoSoloLectura: true,
       ...resultadoBusqueda,
       informacionBasica,
+      documentosLegalidadAnexados,
       resumenUrl,
       screenshot,
       screenshotPath,
@@ -1066,5 +1164,6 @@ module.exports = {
   parsearValorResumenSia,
   normalizarFechaSia,
   extraerInformacionBasicaResumenSia,
+  extraerDocumentosLegalidadAnexadosSia,
   resolverOpcionSelectSia
 };

@@ -779,29 +779,66 @@ function renderTarjetaVerificacionSia(verifSia) {
   if (!verifSia || !verifSia.consultado) return '';
   const ib = verifSia.informacionBasica || null;
   const cot = verifSia.cotejo || null;
+  const valReq = verifSia.validacionRequisitosSia || null;
   const resumenCot = cot?.resumen
     ? `${cot.resumen.concordantes}/${cot.resumen.totalCampos} campos concordantes`
     : (verifSia.estadoCotejo || '-');
 
+  const estadoSiaBadge = valReq
+    ? (valReq.estado === 'CUMPLE'
+        ? '<span class="badge badge-done" style="font-size:0.78rem">✅ CUMPLE</span>'
+        : (valReq.estado === 'NO_CUMPLE'
+            ? '<span class="badge badge-error" style="font-size:0.78rem">❌ NO CUMPLE</span>'
+            : '<span class="badge badge-pending" style="font-size:0.78rem">⚠️ REQUIERE VERIFICACIÓN</span>'))
+    : '';
+
+  const obsHtml = (valReq?.observaciones || []).length > 0
+    ? `<ul style="margin:8px 0 0 1.2rem;font-size:0.86rem;line-height:1.45">${valReq.observaciones.map(o => `
+        <li>
+          <strong>${esc(o.documento)}</strong> (${esc(o.cuentaOPeriodo)}): ${esc(o.motivoExigencia)}
+          <div style="color:var(--text-3);font-size:0.82rem">Evidencia: ${esc(o.evidenciaUtilizada)} · Acción: ${esc(o.accionRequerida)}</div>
+        </li>
+      `).join('')}</ul>`
+    : '';
+
+  const docsReqHtml = (valReq?.documentosVerificados || []).length > 0
+    ? `<div style="margin-top:6px;display:flex;flex-wrap:wrap;gap:6px">${valReq.documentosVerificados.map(d => {
+        const cls = d.estado === 'VERIFICADO' ? 'badge-done' : (d.estado === 'SIN_CONFIRMACION_CONTENIDO' ? 'badge-pending' : 'badge-error');
+        const ic = d.estado === 'VERIFICADO' ? '✓' : (d.estado === 'SIN_CONFIRMACION_CONTENIDO' ? '?' : '✕');
+        return `<span class="badge ${cls}" style="font-size:0.74rem" title="${esc(d.evidencia)}">${ic} ${esc(d.nombreSIA)}</span>`;
+      }).join('')}</div>`
+    : '';
+
   if (!verifSia.existe) {
     return `
       <div class="exp-alert-box" style="background:var(--danger-dim);border-color:#fecaca;color:var(--danger);margin-bottom:12px">
-        <strong>🏛️ SIA Observa: ${verifSia.errorMensaje ? 'Error al consultar el contrato' : 'El contrato NO existe en SIA Observa'}</strong>
-        <div style="margin-top:4px;font-size:0.9rem">
-          ${verifSia.errorMensaje ? esc(verifSia.errorMensaje) : 'El contrato aún no aparece registrado en SIA Observa. No se puede anexar documentación hasta que exista en la plataforma.'}
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
+          <strong>🏛️ SIA Observa: ${verifSia.errorMensaje ? 'Error al consultar el contrato' : 'El contrato NO existe en SIA Observa'}</strong>
+          ${estadoSiaBadge}
         </div>
+        <div style="margin-top:4px;font-size:0.9rem">
+          ${verifSia.errorMensaje ? esc(verifSia.errorMensaje) : esc(valReq?.resumenTexto || 'El contrato aún no aparece registrado en SIA Observa.')}
+        </div>
+        ${obsHtml}
       </div>
     `;
   }
 
+  const boxWarn = verifSia.estadoCotejo === 'DISCREPANCIAS_DETECTADAS' || (valReq && valReq.estado !== 'CUMPLE');
   return `
-    <div class="exp-alert-box ${verifSia.estadoCotejo === 'DISCREPANCIAS_DETECTADAS' ? '' : 'ok'}" style="margin-bottom:12px">
+    <div class="exp-alert-box ${boxWarn ? '' : 'ok'}" style="margin-bottom:12px">
       <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
         <strong>🏛️ Contrato verificado en SIA Observa (IDC: ${esc(verifSia.siaIdc || '-')}) — Cotejo: ${esc(resumenCot)}</strong>
-        <span style="font-size:0.82rem;color:var(--text-3)">Estado SIA: ${esc(ib?.estadoContrato || '-')} · ${esc(formatBogotaDateTime(verifSia.verificadoEn))}</span>
+        <div style="display:flex;gap:8px;align-items:center">
+          ${estadoSiaBadge}
+          <span style="font-size:0.82rem;color:var(--text-3)">Estado SIA: ${esc(ib?.estadoContrato || '-')} · ${esc(formatBogotaDateTime(verifSia.verificadoEn))}</span>
+        </div>
       </div>
+      ${valReq?.resumenTexto ? `<div style="margin-top:5px;font-size:0.89rem">${esc(valReq.resumenTexto)}</div>` : ''}
+      ${docsReqHtml}
+      ${obsHtml}
       ${ib ? `
-        <div style="margin-top:6px;font-size:0.88rem;display:flex;flex-wrap:wrap;gap:14px">
+        <div style="margin-top:6px;font-size:0.86rem;display:flex;flex-wrap:wrap;gap:14px">
           <span><strong>Valor:</strong> ${esc(ib.valor?.valorInicialTexto || '-')}</span>
           <span><strong>Suscripción:</strong> ${esc(ib.fechaSuscripcion || '-')}</span>
           <span><strong>Acta Inicio:</strong> ${esc(ib.fechaActaInicio || '-')}</span>
