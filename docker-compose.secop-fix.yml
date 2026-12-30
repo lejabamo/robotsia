@@ -1,5 +1,5 @@
 services:
   app:
-    image: robotsia/app:2.1-sia-secuencial
+    image: robotsia/app:2.1-sia-auditoria-v6
   workers:
-    image: robotsia/workers:2.1-sia-secuencial
+    image: robotsia/workers:2.1-sia-auditoria-v6
